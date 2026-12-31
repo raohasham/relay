@@ -24,6 +24,10 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+# A restrictive checkout umask can leave the bind mount unreadable to a
+# rootless proxy. Only the public configuration needs broad read access.
+export DR_CADDYFILE="$tmp/Caddyfile"
+install -m 0644 deploy/production/Caddyfile "$DR_CADDYFILE"
 database() { stack exec -T dr-db "$@"; }
 grant_runtime() {
   database psql -X -U relay_owner -d "$1" -v runtime_role=relay_runtime < deploy/production/grants.sql

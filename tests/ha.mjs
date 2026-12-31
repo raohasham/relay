@@ -56,11 +56,31 @@ const wait = async (fn, limit = 90000) => {
 };
 const isPrimary = (node) =>
   probe(node, "SELECT NOT pg_is_in_recovery()") === "t";
-const hasSync = (node) =>
-  probe(
+// During startup PostgreSQL can report a synchronous standby before
+// Patroni records which replica may safely take over. Check both.
+function hasSync(node) {
+  const standby = probe(
     node,
-    "SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND sync_state='sync'",
-  ) === "1";
+    "SELECT application_name FROM pg_stat_replication WHERE state='streaming' AND sync_state='sync'",
+  );
+  if (!nodes.includes(standby) || standby === node) return false;
+  try {
+    const state = JSON.parse(
+      compose([
+        "exec",
+        "-T",
+        "etcd1",
+        "/usr/local/bin/etcdctl",
+        "get",
+        "/service/relay/sync",
+        "--print-value-only",
+      ]),
+    );
+    return state.leader === node && state.sync_standby === standby;
+  } catch {
+    return false;
+  }
+}
 const primary = await wait(() =>
   nodes.find(
     (n) =>
@@ -137,6 +157,7 @@ try {
     lease: claim.lease,
     durationMs: 2000,
   });
+  assert.ok(hasSync(primary), "No confirmed synchronous failover target");
   const started = Date.now();
   console.log("Checkpoint and sleep acknowledged on", primary);
   compose(["stop", "-t", "0", primary]);
