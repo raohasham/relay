@@ -4,11 +4,13 @@
 
 Relay supports multiple workspaces per API deployment. Each workspace has its own PostgreSQL database, connection pool, worker registry and dashboard cache. Run one or more stateless API replicas on the same PostgreSQL primary, then run independent Node workers. All replicas may run the scheduler and lease reaper. They lock batches of up to 100 rows per tick and skip work another replica has locked. Workers poll by registered workflow name. No sticky sessions are required.
 
-The Compose file is a loopback deployment with a single PostgreSQL server. For public or critical workloads, terminate HTTPS at a trusted reverse proxy, enforce request and connection limits, use a restricted network, manage secrets outside the repository and put PostgreSQL on a backed-up, monitored HA service. Use encrypted database connections with certificate verification. Scope the service account to Relay's database and schema. Workers can claim any workflow in their own tenant. Use separate tenants for mutually untrusted workers.
+The root Compose file is a loopback deployment with a single PostgreSQL server. The [production profile](deploy/production/README.md) provides HTTPS and separate migration credentials. For public or critical workloads, enforce request and connection limits, use a restricted network, manage secrets outside the repository and put PostgreSQL on a backed-up, monitored HA service. Use encrypted database connections with certificate verification. Scope the service account to Relay's database and schema. Workers can claim any workflow in their own tenant. Use separate tenants for mutually untrusted workers.
 
 | Setting | Meaning |
 | --- | --- |
 | `DATABASE_URL` | Required pgx connection URL. Use `pool_max_conns` to budget database connections across replicas. |
+| `RELAY_AUTO_MIGRATE` | Defaults to `true`. Set to `false` on API replicas that use the restricted runtime role. |
+| `RELAY_MAX_INFLIGHT_SUBMISSIONS` | Concurrent run submissions per workspace per API replica. Range 1–4096, default 128. |
 | `RELAY_TOKEN` | Operator bearer secret. Required outside development. Use a randomly generated value of at least 32 bytes. |
 | `RELAY_WORKER_TOKEN` | Optional distinct worker bearer secret of at least 32 bytes. Pass its value as `RELAY_TOKEN` to worker processes. Compose requires both secrets. |
 | `RELAY_ADDR` | Defaults to `127.0.0.1:3000` on the host. The container binds to all interfaces on its private network. |
@@ -17,7 +19,13 @@ The Compose file is a loopback deployment with a single PostgreSQL server. For p
 | `RELAY_WEB_DIR` | Compiled static files, default `web/dist`. Serve only the built dashboard from this directory. |
 | `RELAY_DEV` | Set to `true` only for isolated local development. Incompatible with configured tokens. |
 
-All API instances run ordered SQL migrations at startup under a transaction-scoped advisory lock. For a separate release step, run `bin/relay migrate` with the normal service configuration. Use backward-compatible schema migrations during rolling deployments. Keep old workflow handlers available until their queues, running steps, sleeping runs and potential redrives have drained.
+By default the API runs ordered SQL migrations at startup under a transaction-scoped advisory lock. For a separate release step run `bin/relay migrate` with the database owner's connection and no bearer secrets, then [grant runtime privileges](deploy/production/grants.sql). With `RELAY_AUTO_MIGRATE=false`, missing migrations prevent startup. Reconnecting after a failover also verifies the workspace and required migrations. Migration 004 adds one nullable digest per step. Apply it and replace every API replica before deploying SDK 0.2 workers. Use backward-compatible schema migrations during rolling deployments. Keep old workflow handlers available until their queues, running steps, sleeping runs and potential redrives have drained.
+
+## Overload behavior
+
+The admission limit applies to authenticated `POST /v1/runs` requests before reading their bodies. A full workspace returns HTTP 429 with `Retry-After: 1`. The other endpoints use separate request paths. All operations in the same tenant share a PostgreSQL connection pool. Start with a submission limit below the pool size to leave room for worker traffic, inspect queue age and tune using real workloads. This controls in-flight submissions only. Set rate and connection limits at your ingress and budget storage for pending jobs separately.
+
+For example, use eight concurrent submissions for a pool of 16 connections per tenant per replica. SDK 0.2 respects short throttling delays on keyed submissions. Callers should use the same request and key after a timeout and apply bounded backoff if automatic retries are exhausted.
 
 ## Workspaces and access
 
@@ -59,12 +67,14 @@ Send `Authorization: Bearer <token>` and `Content-Type: application/json` for PO
 
 The SDK worker endpoints are `POST /v1/workers` for registration, `POST /v1/claim` for one claim or an empty poll, `POST /v1/leases` for batched ownership checks, and `POST /v1/runs/{id}/{action}` for heartbeat, begin, checkpoint, sleep, complete and fail. Each worker transition requires the current unexpired lease. No database transaction stays open during user code or a sleep.
 
+For `begin` and `checkpoint`, SDK 0.2 supplies a unique `Idempotency-Key` header per operation. Use the same header (up to 200 bytes), payload, position and lease for retransmission. A repeated begin is accepted only while the same step is running. A repeated checkpoint is accepted only at the most recently completed position. A superseded or expired lease always loses write access. A successful sleep, completion or failure releases ownership, so a retransmission can return 409 without repeating the transition.
+
 Names use 1–128 ASCII letters, digits, dots, underscores, hyphens or colons, beginning with a letter or digit. Each worker supports up to 128 names and 256 concurrent handlers. Runs default to five total attempts and allow 1–100. Request keys are at most 200 bytes. Limit JSON request bodies to 512 KiB, each input or output to 256 KiB, and each run to 512 steps and 4 MiB of cumulative checkpoint output. For larger documents, store an immutable reference in the workflow. Errors are limited to 4 KiB.
 
 ## Monitoring and recovery
 
 - Use `GET /healthz` for liveness and `GET /readyz` for a bounded writability check across configured workspaces. Both are public. The server emits structured JSON logs.
-- Scrape `GET /metrics` with the operator bearer token. Alert on sustained `relay_oldest_ready_seconds`, a growing `relay_ready_runs`, missing `relay_online_workers`, `relay_expired_leases` or `relay_overdue_schedules`. Check `relay_running_runs` and `relay_pool_acquired_connections` when tuning concurrency. Sum process-local pool usage across replicas. Database-derived gauges describe the same shared queue on every replica.
+- Scrape `GET /metrics` with a viewer bearer token. Monitor `relay_dead_runs` for unresolved failures. Alert on a sustained increase in `relay_rejected_submissions_total` and compare `relay_inflight_submissions` with `relay_submission_limit` and pool usage with `relay_pool_max_connections`. The rejection counter resets on restart. Alert on sustained `relay_oldest_ready_seconds`, a growing `relay_ready_runs`, missing `relay_online_workers`, `relay_expired_leases` or `relay_overdue_schedules`. Check `relay_running_runs` and `relay_pool_acquired_connections` when tuning concurrency. Sum process-local pool usage across replicas. Database-derived gauges describe the same shared queue on every replica.
 - The dashboard groups by creation time and current status. Recovered runs completed after a retry in their current attempt budget. Other includes active, waiting and canceled runs. Success rate uses completed and dead runs. Duration includes sleeps and retries.
 - On worker failure, check live registrations and expired leases. The recovery loop runs every second. If a run is waiting with no owner, check for an exact name match, worker token access, capacity, the next available timestamp and database connectivity. Scale workers gradually and measure queue age, database latency and external service limits.
 - On dead letters, inspect the failing step and events. Verify the external provider's idempotency records before redriving. Preserve the workflow version and use the existing run ID. To change input, submit a new run and account for a new idempotency key.
