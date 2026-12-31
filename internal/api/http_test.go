@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -35,5 +36,55 @@ func TestBoundary(t *testing.T) {
 		if w.Code != tc.code {
 			t.Errorf("%s: got %d, want %d", tc.url, w.Code, tc.code)
 		}
+	}
+}
+
+type heldBody struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b heldBody) Read([]byte) (int, error) {
+	close(b.started)
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestSubmissionCapacityIsTenantLocalAndReleasedOnError(t *testing.T) {
+	servers := []Server{}
+	for _, name := range []string{"one", "two"} {
+		servers = append(servers, Server{Tenant: name, SubmissionLimit: 1, Credentials: []Credential{{strings.Repeat(name, 12), Operator}}})
+	}
+	h, err := Gateway(servers, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(tenant, path string, body io.Reader) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, body)
+		r.Header.Set("Authorization", "Bearer "+strings.Repeat(tenant, 12))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	body := heldBody{make(chan struct{}), make(chan struct{})}
+	done := make(chan int, 1)
+	go func() { done <- request("one", "/v1/runs", body).Code }()
+	select {
+	case <-body.started:
+	case code := <-done:
+		t.Fatalf("did not enter gate: %d", code)
+	}
+	w := request("one", "/v1/runs", nil)
+	if w.Code != 429 || w.Header().Get("Retry-After") != "1" {
+		t.Errorf("expected backpressure: %v", w)
+	}
+	// Invalid bodies must reach validation on independent lanes.
+	if request("two", "/v1/runs", nil).Code != 400 || request("one", "/v1/claim", nil).Code != 400 {
+		t.Error("worker or second tenant blocked by producer")
+	}
+	close(body.release)
+	if <-done != 400 || request("one", "/v1/runs", nil).Code != 400 {
+		t.Error("slot leaked after bad request")
 	}
 }

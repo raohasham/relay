@@ -6,3 +6,7 @@ bin
 test-results
 playwright-report
 *.log
+**/.env
+**/.env.*
+**/*.key
+**/*.dump

@@ -64,11 +64,11 @@ func TestTenantBoundary(t *testing.T) {
 	data, err := json.Marshal(list)
 	must(t, err)
 	must(t, os.WriteFile(path, data, 0600))
-	configs, err := settings()
+	configs, err := settings(false)
 	must(t, err)
 	var servers []api.Server
 	for _, c := range configs {
-		store, err := connect(t.Context(), c)
+		store, err := connect(t.Context(), c, true)
 		must(t, err)
 		t.Cleanup(store.Pool.Close)
 		c.server.Store = store
@@ -76,7 +76,7 @@ func TestTenantBoundary(t *testing.T) {
 	}
 	wrong := configs[1]
 	wrong.dsn = configs[0].dsn
-	if db, err := connect(t.Context(), wrong); err == nil {
+	if db, err := connect(t.Context(), wrong, true); err == nil {
 		db.Pool.Close()
 		t.Fatal("rebound a tenant database")
 	}
@@ -103,6 +103,12 @@ func TestTenantBoundary(t *testing.T) {
 	call("alpha_viewer", "POST", "/v1/runs", order, 403)
 	call("alpha_producer", "GET", "/v1/runs", "", 403)
 	call("alpha_worker", "GET", "/metrics", "", 403)
+	metrics := call("alpha_viewer", "GET", "/metrics", "", 200)
+	for _, metric := range []string{"relay_dead_runs 0", "relay_inflight_submissions 0", "relay_submission_limit 128", "relay_rejected_submissions_total 0"} {
+		if !strings.Contains(metrics, metric) {
+			t.Errorf("missing metric %q", metric)
+		}
+	}
 	call("alpha_viewer", "POST", "/v1/runs/"+item.ID+"/cancel", "{}", 403)
 	call("alpha_worker", "POST", "/v1/runs/"+item.ID+"/cancel", "{}", 403)
 	call("alpha_viewer", "GET", "/v1/runs/"+item.ID, "", 200)
@@ -137,7 +143,61 @@ func TestUnsafeConfiguration(t *testing.T) {
 	}
 	t.Setenv("RELAY_TENANTS_FILE", "/does-not-matter")
 	t.Setenv("RELAY_DEV", "true")
-	if _, err := settings(); err == nil {
+	if _, err := settings(false); err == nil {
 		t.Fatal("dev tenant mode allowed")
 	}
+}
+
+func TestExplicitMigrationMode(t *testing.T) {
+	for _, tc := range []struct {
+		args            []string
+		env             string
+		only, auto, bad bool
+	}{
+		{nil, "", false, true, false},
+		{nil, "false", false, false, false},
+		{nil, "typo", false, false, true},
+		{[]string{"migrate"}, "false", true, true, false},
+		{[]string{"migrte"}, "", false, false, true},
+		{[]string{"migrate", "unexpected"}, "", false, false, true},
+	} {
+		only, auto, err := migrationMode(tc.args, tc.env)
+		if only != tc.only || auto != tc.auto || (err != nil) != tc.bad {
+			t.Fatalf("mode %+v: %v %v %v", tc, only, auto, err)
+		}
+	}
+	t.Setenv("RELAY_TENANTS_FILE", "")
+	t.Setenv("RELAY_TOKEN", "")
+	t.Setenv("RELAY_DEV", "false")
+	t.Setenv("DATABASE_URL", "postgres://localhost/example")
+	if _, err := settings(false); err == nil {
+		t.Fatal("server missing token")
+	}
+	_, err := settings(true)
+	must(t, err)
+}
+
+func TestRuntimeNeverMigratesAndVerifiesSchema(t *testing.T) {
+	ctx := t.Context()
+	c := config{dsn: tenantDatabase(t), server: api.Server{Tenant: "production"}}
+	reject := func(attempt config) {
+		t.Helper()
+		if pool, err := connect(ctx, attempt, false); err == nil {
+			pool.Pool.Close()
+			t.Fatal("runtime accepted an unprepared or mismatched database")
+		}
+	}
+	reject(c)
+	db, err := connect(ctx, c, true)
+	must(t, err)
+	defer db.Pool.Close()
+	runtime, err := connect(ctx, c, false)
+	must(t, err)
+	runtime.Pool.Close()
+	wrong := c
+	wrong.server.Tenant = "other"
+	reject(wrong)
+	_, err = db.Pool.Exec(ctx, "DELETE FROM relay_migrations WHERE name='004_step_receipt.sql'")
+	must(t, err)
+	reject(c)
 }

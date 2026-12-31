@@ -10,7 +10,7 @@ import (
 	"github.com/raohasham/relay/internal/engine"
 )
 
-// Scrapes are independent of historical run volume. Only queued and active
+// Count pending work and unresolved dead letters. Only queued and active
 // rows enter the lag queries. Keep workflow names and payloads out of labels.
 func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	if role(r) != Operator && role(r) != Viewer {
@@ -20,14 +20,15 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	var lag float64
-	var ready, running, expired, schedules, workers int64
+	var ready, running, expired, schedules, workers, dead int64
 	err := s.Store.Pool.QueryRow(ctx, `
  SELECT count(*),coalesce(extract(epoch from now()-min(available_at)),0)::float8,
  (SELECT count(*) FROM runs WHERE status='running'),
  (SELECT count(*) FROM runs WHERE status='running' AND lease_until<=now()),
  (SELECT count(*) FROM schedules WHERE next_at<=now()),
- (SELECT count(*) FROM workers WHERE seen_at>now()-interval '30 seconds')
- FROM runs WHERE status IN ('queued','scheduled','sleeping','retrying') AND available_at<=now()`).Scan(&ready, &lag, &running, &expired, &schedules, &workers)
+ (SELECT count(*) FROM workers WHERE seen_at>now()-interval '30 seconds'),
+ (SELECT count(*) FROM runs WHERE status='dead')
+ FROM runs WHERE status IN ('queued','scheduled','sleeping','retrying') AND available_at<=now()`).Scan(&ready, &lag, &running, &expired, &schedules, &workers, &dead)
 	if err != nil {
 		http.Error(w, "Metrics unavailable", http.StatusServiceUnavailable)
 		return
@@ -40,10 +41,13 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	}{
 		{"ready_runs", ready}, {"oldest_ready_seconds", lag}, {"running_runs", running},
 		{"expired_leases", expired}, {"overdue_schedules", schedules}, {"online_workers", workers},
-		{"pool_acquired_connections", s.Store.Pool.Stat().AcquiredConns()},
+		{"dead_runs", dead}, {"pool_acquired_connections", s.Store.Pool.Stat().AcquiredConns()},
+		{"pool_max_connections", s.Store.Pool.Stat().MaxConns()},
+		{"inflight_submissions", len(s.submissions.active)}, {"submission_limit", cap(s.submissions.active)},
 	} {
 		fmt.Fprintf(w, "# TYPE relay_%s gauge\nrelay_%s %v\n", v.name, v.name, v.value)
 	}
+	fmt.Fprintf(w, "# TYPE relay_rejected_submissions_total counter\nrelay_rejected_submissions_total %d\n", s.submissions.rejected.Load())
 }
 
 type snapshot struct {

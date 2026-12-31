@@ -57,6 +57,7 @@ export class Relay {
         ? AbortSignal.any([options.signal, timer])
         : timer;
       signal.throwIfAborted();
+      let retryAfterMs: number | undefined;
       try {
         const res = await fetch(this.url + "/v1/" + path, {
           method: body === undefined ? "GET" : "POST",
@@ -65,6 +66,11 @@ export class Relay {
           signal,
           redirect: "error",
         });
+        if (res.status === 429 && path === "runs") {
+          const seconds = res.headers.get("Retry-After");
+          if (seconds && /^[0-5]$/.test(seconds))
+            retryAfterMs = Number(seconds) * 1000;
+        }
         if (!res.ok)
           throw new RelayError(
             res.status,
@@ -79,12 +85,17 @@ export class Relay {
           !options.retry ||
           attempt >= 2 ||
           (err instanceof RelayError &&
+            retryAfterMs === undefined &&
             ![408, 500, 502, 503, 504].includes(err.status))
         )
           throw err;
-        await delay((25 + Math.random() * 25) * 2 ** attempt, undefined, {
-          signal: options.signal,
-        });
+        await delay(
+          (retryAfterMs ?? 0) + (25 + Math.random() * 25) * 2 ** attempt,
+          undefined,
+          {
+            signal: options.signal,
+          },
+        );
       }
     }
   }

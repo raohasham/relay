@@ -93,6 +93,34 @@ func (s *Store) MigrateFor(ctx context.Context, workspace string) error {
 	})
 }
 
+// VerifyWorkspace runs on every new connection, including after failover.
+// Allow later additive migrations so older replicas can drain during rollout.
+func VerifyWorkspace(ctx context.Context, conn *pgx.Conn, workspace string) error {
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	required := make([]string, len(files))
+	for i, file := range files {
+		required[i] = file.Name()
+	}
+	var actual string
+	var missing []string
+	err = conn.QueryRow(ctx, `SELECT name, ARRAY(
+		SELECT unnest($1::text[]) EXCEPT SELECT name FROM relay_migrations
+	) FROM relay_workspace`, required).Scan(&actual, &missing)
+	if err != nil {
+		return fmt.Errorf("verify schema and workspace (run relay migrate before serving): %w", err)
+	}
+	if actual != workspace {
+		return errors.New("workspace mismatch on database connection")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing migrations %v (run relay migrate before serving)", missing)
+	}
+	return nil
+}
+
 type Request struct {
 	Workflow    string          `json:"workflow"`
 	Input       json.RawMessage `json:"input"`

@@ -41,3 +41,5 @@ jobs:
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$RELAY_URL/readyz"
           npm run e2e
           npm run browser
+      - name: Verify HTTPS deployment, database grants and backup recovery
+        run: bash tests/recovery.sh
