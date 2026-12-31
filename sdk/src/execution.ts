@@ -40,6 +40,14 @@ function jsonValue(value: unknown): unknown {
   }
 }
 
+// Only a conflict on the current run's control requests indicates lease
+// loss. User steps can also receive 409s, for example when starting a child.
+export class LeaseConflict extends RelayError {
+  constructor(message: string) {
+    super(409, message);
+  }
+}
+
 export async function execute(
   job: Job,
   timeoutMs: number,
@@ -53,7 +61,11 @@ export async function execute(
       "runs/" + job.id + "/" + op,
       { lease: job.lease, ...body },
       Math.min(10000, job.leaseMs),
-    );
+    ).catch((err) => {
+      if (err instanceof RelayError && err.status === 409)
+        throw new LeaseConflict(err.message);
+      throw err;
+    });
   let beating = false;
   const beat = setInterval(
     async () => {
@@ -238,7 +250,7 @@ export async function execute(
     // Stop isolated code before the server can give the next attempt to another worker.
     controller.abort(err);
     await isolated;
-    if (err instanceof RelayError && err.status === 409) return;
+    if (err instanceof LeaseConflict) return;
     const reason = err instanceof Error ? err.message : String(err);
     const error = Array.from(reason.replaceAll("\0", "") || "Workflow failed")
       .slice(0, 1000)
@@ -251,8 +263,7 @@ export async function execute(
           (err instanceof RelayError && err.status === 400),
       });
     } catch (failure) {
-      if (!(failure instanceof RelayError && failure.status === 409))
-        throw failure;
+      if (!(failure instanceof LeaseConflict)) throw failure;
     }
   } finally {
     clearInterval(beat);

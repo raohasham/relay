@@ -1,6 +1,12 @@
+import { execute } from "../dist/execution.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Relay, NonRetryableError, durationMs } from "../dist/index.js";
+import {
+  Relay,
+  RelayError,
+  NonRetryableError,
+  durationMs,
+} from "../dist/index.js";
 
 test("durations are bounded and unambiguous", () => {
   for (const [input, ms] of [
@@ -21,4 +27,56 @@ test("worker refuses invalid registrations before polling", async () => {
   assert.throws(() => relay.define("test", () => {}), /duplicate/);
   assert.throws(() => relay.define("test bad", () => {}), /Invalid/);
   await assert.rejects(relay.work({ concurrency: 0 }), /Invalid/);
+});
+
+const job = {
+  id: "parent",
+  lease: "current",
+  leaseMs: 30000,
+  steps: [],
+} as Parameters<typeof execute>[0];
+
+test("a conflict thrown by a step is reported against its active lease", async () => {
+  const calls: unknown[] = [];
+  await execute(
+    job,
+    1000,
+    (step) =>
+      step.run("submit", () => {
+        throw new RelayError(
+          409,
+          "idempotency key reused with different request",
+        );
+      }),
+    async (path, data) => {
+      calls.push({ path, data });
+    },
+  );
+  assert.deepEqual(calls.at(-1), {
+    path: "runs/parent/fail",
+    data: {
+      lease: "current",
+      error: "idempotency key reused with different request",
+      permanent: false,
+    },
+  });
+});
+
+test("a conflict on the current lease stops without dispatching the step or reporting failure", async () => {
+  const calls: string[] = [];
+  let dispatched = false;
+  await execute(
+    job,
+    1000,
+    (step) =>
+      step.run("submit", () => {
+        dispatched = true;
+      }),
+    async (path) => {
+      calls.push(path);
+      throw new RelayError(409, "Lease revoked");
+    },
+  );
+  assert.deepEqual(calls, ["runs/parent/begin"]);
+  assert.equal(dispatched, false);
 });
