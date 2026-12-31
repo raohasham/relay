@@ -1,0 +1,124 @@
+# Relay
+
+Relay runs durable, sequential TypeScript workflows on Go and PostgreSQL. Workers execute your code. The API persists inputs, leases, checkpoints, timers, retries and results. The React console shows recent activity, individual step timelines and execution history.
+
+## Run with Docker Compose
+
+Use Docker with Compose v2. In a fresh checkout, generate three separate random values. The example uses hex so the database password is safe in a connection URL. Keep the resulting file private.
+
+```sh
+umask 077
+test ! -e .env && for key in POSTGRES_PASSWORD RELAY_TOKEN RELAY_WORKER_TOKEN; do
+  printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
+done > .env
+docker compose --profile example up --build --wait
+```
+
+Open [localhost on port 3000](http://localhost:3000), enter the operator value from `RELAY_TOKEN`, and choose **Trigger run**. Enter `process-order` with `{"reference":"INV-123","retry":true}`. The sample validates the order, simulates an upstream timeout, recovers, sleeps for two seconds and records a follow-up. It sends no emails or payments. Use `{"fail":true}` to see a run exhaust its retries. Redrive a failed run after resolving the cause. A permanent fault in its input will still fail.
+
+To try several workers, run `docker compose --profile example up --scale worker=3 -d`. Omit the example profile when providing your own worker. The API listens on host loopback, and PostgreSQL uses a named volume. Run `docker compose --profile example down` to stop the stack and preserve its data.
+
+## Write a workflow
+
+The SDK is an npm workspace in this repository. Use Node 22.14+ and run `npm ci && npm run build` in the root. The following example can run as a local ESM module. Set `RELAY_TOKEN` in the worker process to the worker credential from the API configuration. This example simulates the external effects.
+
+```ts
+import { Relay } from "@relay/workflow"
+
+const workflow = new Relay()
+workflow.define("process-order-v1", async (step, input) => {
+  const invoice = await step.run("invoice", async ({ idempotencyKey }) => {
+    // Pass this key to the billing provider.
+    return { invoiceId: idempotencyKey, order: input }
+  })
+  await step.sleep("24h")
+  return step.run("followup", async ({ idempotencyKey }) => {
+    // Use the email provider's idempotency support here.
+    return { invoiceId: invoice.invoiceId, notificationId: idempotencyKey }
+  })
+})
+
+const stop = new AbortController()
+process.once("SIGTERM", () => stop.abort())
+await workflow.work({ concurrency: 8, signal: stop.signal })
+```
+
+Use a separate producer with the operator credential.
+
+```ts
+import { Relay } from "@relay/workflow"
+
+const client = new Relay()
+const { id } = await client.start("process-order-v1", {
+  input: { orderId: "A-123" }, key: "invoice:A-123", maxAttempts: 5
+})
+console.log(await client.get(id))
+```
+
+Use `run(name, handler, options)` for registration plus enqueue in one process. Call `work()` to start polling. Only register a given name once per worker process. Use `start()` for subsequent submissions. See [SDK usage](sdk/README.md) for scheduling, cancellation and replay rules.
+
+## Execution guarantees
+
+| Situation | Relay behavior |
+| --- | --- |
+| Submission is retried | An optional globally unique request key deduplicates the same serialized request. A changed request with the same key returns HTTP 409. |
+| Two workers request a job | A PostgreSQL transaction uses `FOR UPDATE SKIP LOCKED` and issues a new lease. The SDK limits in-flight claims to the worker's configured concurrency. |
+| Worker dies mid-step | The reaper handles expired leases. The next worker replays saved results and retries the unfinished operation with the same step key. Expired or superseded leases cannot modify state. |
+| Workflow sleeps | Committing a sleep persists its wake time and releases the worker. A subsequent claim marks the sleep complete without consuming a retry. |
+| Step fails | The delay is randomized between half and all of the exponential window. The first window is one second and doubles to a maximum of 15 minutes. Attempts are counted across the whole run. |
+| Retry limit is reached | The run moves to the dead-letter queue. Redrive resets its attempt budget, retains completed steps and preserves the run ID and event history. |
+| API is offline at a cron tick | Each overdue schedule emits one catch-up run and advances to its next future tick in one transaction. Multiple missed ticks coalesce. |
+| Operator cancels | The lease is revoked. The next failed heartbeat signals cancellation to the worker. Already-issued external requests may still succeed. |
+
+**External effects have at-least-once delivery semantics.** A process may crash after a payment succeeds and before Relay saves the result. Use the supplied `idempotencyKey` with the receiving service or a durable uniqueness constraint. Keep side effects inside awaited steps. Payloads and results are JSON. Do not depend on object property ordering during replay.
+
+## Development
+
+Install Go 1.26, Node 22.14+, npm and PostgreSQL 17. Use a dedicated database. Migrations run at startup under a PostgreSQL advisory lock.
+
+```sh
+npm ci
+make build
+export DATABASE_URL='postgres://localhost/relay?sslmode=disable'
+export RELAY_DEV=true
+bin/relay
+```
+
+In a second terminal, run `npm run demo` for an example worker. Development mode disables API authentication. Keep it private and isolated. To populate an **empty disposable** database with optional synthetic activity, use a database whose name ends in `_demo`, stop other local servers on port 3000, and run the following commands.
+
+```sh
+export DATABASE_URL='postgres://localhost/relay_demo?sslmode=disable'
+RELAY_DEV=true bin/relay migrate
+psql "$DATABASE_URL" -f examples/sandbox.sql
+npm run sandbox
+```
+
+The sandbox starts three sample worker loops and submits up to 720 example jobs. Normal startup never seeds history or generates traffic. The dashboard uses the API on the same origin. Rebuild the web workspace after changing it.
+
+## Verification
+
+Use an isolated test database. The PostgreSQL unit and integration suite creates and removes its own schemas. The restart and HTTP suites write test runs into the configured database.
+
+```sh
+npm ci
+export TEST_DATABASE_URL='postgres://localhost/relay_test?sslmode=disable'
+make check
+make bench
+```
+
+`make check` builds both clients and the server, runs the Go race detector and vet, executes SDK tests, and kills and restarts the API during a durable sleep. Go skips database tests if `TEST_DATABASE_URL` is unset. The benchmark measures concurrent enqueue, claim and completion against PostgreSQL and verifies the final counts. It excludes HTTP and user steps.
+
+Run the remaining tests against a disposable server with a two-second lease. These exercise real Node process death, concurrency, timeouts, heartbeats, replay, browser controls and authentication.
+
+```sh
+npx playwright install chromium
+export RELAY_URL=http://127.0.0.1:3100
+export RELAY_TOKEN="$(openssl rand -hex 32)"
+DATABASE_URL="$TEST_DATABASE_URL" RELAY_DEV=false RELAY_LEASE=2s RELAY_ADDR=127.0.0.1:3100 bin/relay &
+pid=$!
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$RELAY_URL/readyz"
+npm run e2e && npm run browser
+kill "$pid"
+```
+
+Set `CHROMIUM_PATH` to use a local Chromium binary. The same checks are configured in [CI](.github/workflows/ci.yml). See [operations](OPERATIONS.md) for configuration, API routes, monitoring and rollout guidance.
