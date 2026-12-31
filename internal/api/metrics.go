@@ -13,8 +13,8 @@ import (
 // Scrapes are independent of historical run volume. Only queued and active
 // rows enter the lag queries. Keep workflow names and payloads out of labels.
 func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
-	if !s.Dev && !authorized(r, s.Token) {
-		http.Error(w, "Operator token required", http.StatusUnauthorized)
+	if role(r) != Operator && role(r) != Viewer {
+		http.Error(w, "Insufficient permissions", http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { useState, useEffect } from "react";
 import {
   Activity,
+  Archive,
   BookOpen,
   Box,
   CalendarClock,
@@ -34,7 +35,7 @@ import { Runs } from "./Runs";
 import { Login, Trigger, Guide } from "./Forms";
 import { Modal, Notice, Select } from "./ui";
 import { RunDetail } from "./RunDetail";
-import { Schedules, Workers, Workflows } from "./Resources";
+import { Schedules, Workers, Workflows, ArchiveList } from "./Resources";
 
 const icons = [
   LayoutDashboard,
@@ -43,9 +44,21 @@ const icons = [
   CalendarClock,
   Server,
   Inbox,
+  Archive,
 ];
 
-function Console({ dev }: { dev: boolean }) {
+interface Session {
+  dev: boolean;
+  role: "viewer" | "operator";
+  tenant: string;
+}
+function Console({ dev, role, tenant }: Session) {
+  const writable = role === "operator";
+  const label = dev
+    ? "Development"
+    : tenant === "default"
+      ? "Production"
+      : tenant;
   const [{ page, params }, setPage] = useState(current);
   const [menu, setMenu] = useState(false);
   const [modal, show] = useState("");
@@ -104,7 +117,7 @@ function Console({ dev }: { dev: boolean }) {
         </a>
         <button className="workspace" onClick={() => show("connection")}>
           <Box size={17} />
-          {dev ? "Development" : "Production"}
+          <span className="truncate">{label}</span>
           <ChevronDown size={15} />
         </button>
         <nav>
@@ -179,7 +192,9 @@ function Console({ dev }: { dev: boolean }) {
                   }}
                 />
               )}
-              {page === "Schedules" ? (
+              {!writable ? (
+                <span className="live paused">Read only</span>
+              ) : page === "Schedules" ? (
                 <button
                   className="btn primary"
                   onClick={() => show("schedule")}
@@ -208,13 +223,19 @@ function Console({ dev }: { dev: boolean }) {
             />
           )}
           {page === "Workflows" && (
-            <Workflows workflows={workflows} start={start} />
+            <Workflows
+              workflows={workflows}
+              start={writable ? start : undefined}
+            />
           )}
-          {page === "Schedules" && <Schedules />}
+          {page === "Schedules" && <Schedules writable={writable} />}
           {page === "Workers" && <Workers />}
+          {page === "Archive" && <ArchiveList />}
         </div>
       </main>
-      {run && <RunDetail key={run} id={run} close={hideRun} />}
+      {run && (
+        <RunDetail writable={writable} key={run} id={run} close={hideRun} />
+      )}
       {(modal === "trigger" || modal === "schedule") && (
         <Trigger
           initial={initial}
@@ -228,12 +249,12 @@ function Console({ dev }: { dev: boolean }) {
         <Modal title="Connection" close={close}>
           <div className="content guide">
             <h3>
-              <Activity size={16} /> {dev ? "Development" : "Production"}
+              <Activity size={16} /> <span className="truncate">{label}</span>
             </h3>
             <p>
               {dev
                 ? "Development mode allows unauthenticated requests. Only use it in a private, isolated environment."
-                : "The API requires a bearer token."}
+                : "Workspace " + tenant + " · " + role + " access"}
             </p>
             <pre>{location.origin}/v1</pre>
             {!dev && (
@@ -262,7 +283,7 @@ function App() {
     window.addEventListener("relay-login", auth);
     return () => window.removeEventListener("relay-login", auth);
   }, []);
-  const info = useData<{ dev: boolean }>(login ? null : "info", 0);
+  const info = useData<Session>(login ? null : "info", 0);
   if (login) return <Login done={() => set(false)} />;
   if (!info.data)
     return (
@@ -277,6 +298,6 @@ function App() {
         )}
       </div>
     );
-  return <Console dev={info.data.dev} />;
+  return <Console {...info.data} />;
 }
 createRoot(document.getElementById("root")!).render(<App />);

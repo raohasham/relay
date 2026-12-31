@@ -1,0 +1,21 @@
+[
+  {
+    "name": "acme",
+    "databaseEnv": "ACME_DATABASE_URL",
+    "archiveAfter": "720h",
+    "tokens": [
+      {"role": "operator", "env": "ACME_OPERATOR_TOKEN"},
+      {"role": "viewer", "env": "ACME_VIEWER_TOKEN"},
+      {"role": "producer", "env": "ACME_PRODUCER_TOKEN"},
+      {"role": "worker", "env": "ACME_WORKER_TOKEN"}
+    ]
+  },
+  {
+    "name": "north",
+    "databaseEnv": "NORTH_DATABASE_URL",
+    "tokens": [
+      {"role": "operator", "env": "NORTH_OPERATOR_TOKEN"},
+      {"role": "worker", "env": "NORTH_WORKER_TOKEN"}
+    ]
+  }
+]

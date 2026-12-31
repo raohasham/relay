@@ -38,3 +38,20 @@ This combined example needs the operator token. In production, register with `de
 - Step callbacks receive `{runId, attempt, signal, idempotencyKey}`. The key is the run UUID and zero-based step position, separated by a colon. Use it to deduplicate side effects. Pass the abort signal to I/O and avoid blocking the event loop so the SDK can renew leases.
 - Use JSON primitives, arrays and plain objects for outputs. A void result is stored as null. Throw `NonRetryableError` for permanent failures. Retry ordinary errors inside a step only if the operation is safe to repeat.
 - Worker tokens permit claiming and executing workflows. Operator tokens also permit submissions and console access. `RelayError.status` exposes HTTP failures.
+
+## Cancellation and external effects
+
+For an HTTP effect use the step's guarded fetch. It checks the lease immediately before dispatch, sets a stable `Idempotency-Key`, rejects redirects and combines the workflow cancellation signal with an optional caller signal. Use one provider operation per step. The provider must honor idempotency because revocation can race with transmission.
+
+```ts
+await step.run("notify", async ctx => {
+  const response = await ctx.fetch("https://service.example/notify", {
+    method: "POST", body: JSON.stringify({ orderId: "123" }),
+    headers: { "Content-Type": "application/json" }
+  })
+  if (!response.ok) throw new Error("Notification failed")
+  return response.json()
+})
+```
+
+For CPU-heavy or non-cooperative code use `await step.runIsolated("compute", new URL("./compute.mjs", import.meta.url), input)`. Export a default function accepting the input and `{runId,attempt,idempotencyKey}`. It executes in a disposable Node worker thread with an empty environment. Relay terminates it on timeout or detected lease loss. Use only trusted modules. Threads share the host's filesystem permissions and cannot undo a request already accepted by a third party. Ordinary in-process steps should honor `ctx.signal`. Active leases are checked in batches every 500 ms, independently of renewals. Detection can take longer during network outages.

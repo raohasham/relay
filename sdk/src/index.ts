@@ -151,6 +151,35 @@ export class Relay {
     if (signal?.aborted) return;
     const timer = setInterval(() => void register().catch(onError), 10000);
     const active = new Set<Promise<void>>();
+    const watching = new Map<
+      string,
+      { lease: string; controller: AbortController }
+    >();
+    let checking = false;
+    const monitor = setInterval(async () => {
+      if (checking || !watching.size) return;
+      const snapshot = [...watching];
+      checking = true;
+      try {
+        const valid = new Set(
+          await this.request<string[]>(
+            "leases",
+            snapshot.map(([id, { lease }]) => ({ id, lease })),
+            2000,
+          ),
+        );
+        for (const [id, { controller }] of snapshot) {
+          if (!valid.has(id))
+            controller.abort(new RelayError(409, "Lease revoked"));
+        }
+      } catch (err) {
+        // An inconclusive poll doesn't confer or revoke ownership. Regular
+        // heartbeats and pre-dispatch checks still fail closed.
+        onError(err);
+      } finally {
+        checking = false;
+      }
+    }, 500);
     let failures = 0;
     try {
       while (!signal?.aborted) {
@@ -162,14 +191,21 @@ export class Relay {
           const job = await this.request<Job | undefined>("claim", worker);
           failures = 0;
           if (job) {
+            const controller = new AbortController();
+            watching.set(job.id, { lease: job.lease, controller });
             const running = execute(
               job,
               timeoutMs,
               this.handlers.get(job.workflow)!,
               (path, data, timeout) => this.request<void>(path, data, timeout),
+              controller,
             )
               .catch(onError)
-              .finally(() => active.delete(running));
+              .finally(() => {
+                active.delete(running);
+                if (watching.get(job.id)?.controller === controller)
+                  watching.delete(job.id);
+              });
             active.add(running);
             continue;
           }
@@ -190,8 +226,9 @@ export class Relay {
         ).catch(() => {});
       }
     } finally {
-      clearInterval(timer);
       await Promise.allSettled(active);
+      clearInterval(timer);
+      clearInterval(monitor);
     }
   }
 }

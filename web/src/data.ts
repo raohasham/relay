@@ -38,6 +38,7 @@ export const pages = [
   "Schedules",
   "Workers",
   "Dead letters",
+  "Archive",
 ] as const;
 export type Page = (typeof pages)[number];
 export const route = (p: Page) => "#/" + p.toLowerCase().replace(" ", "-");

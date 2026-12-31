@@ -32,6 +32,7 @@ export interface Checkpoint {
   finishedAt: string | null;
 }
 export interface Detail extends Run {
+  archivedAt?: string;
   input: unknown;
   output: unknown;
   steps: Checkpoint[];
@@ -42,6 +43,8 @@ export interface Job extends Detail {
   leaseMs: number;
 }
 export interface StepContext {
+  /** Checks the lease immediately before dispatch and supplies Idempotency-Key. */
+  fetch(url: string | URL, options?: RequestInit): Promise<Response>;
   idempotencyKey: string;
   signal: AbortSignal;
   runId: string;
@@ -49,6 +52,12 @@ export interface StepContext {
 }
 export interface Step {
   run<T>(name: string, body: (ctx: StepContext) => Promise<T> | T): Promise<T>;
+  /** Run a trusted, local ESM module in a disposable worker thread. */
+  runIsolated<T = unknown>(
+    name: string,
+    moduleURL: URL,
+    input?: unknown,
+  ): Promise<T>;
   sleep(duration: string | number): Promise<void>;
 }
 export type Handler<I = unknown> = (step: Step, input: I) => unknown;

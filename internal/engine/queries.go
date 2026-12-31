@@ -53,6 +53,9 @@ func (s *Store) Get(ctx context.Context, id string) (Detail, error) {
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		result, err = detail(ctx, tx, id, true)
+		if errors.Is(err, ErrMissing) {
+			result, err = archived(ctx, tx, id)
+		}
 		return err
 	})
 	return result, err

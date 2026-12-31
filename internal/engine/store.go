@@ -42,6 +42,13 @@ func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
+	return s.MigrateFor(ctx, "default")
+}
+
+func (s *Store) MigrateFor(ctx context.Context, workspace string) error {
+	if !Name.MatchString(workspace) {
+		return ErrInvalid
+	}
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(184720493)"); err != nil {
 			return err
@@ -71,6 +78,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 			if _, err = tx.Exec(ctx, "INSERT INTO relay_migrations VALUES ($1)", file.Name()); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO relay_workspace(name) VALUES($1) ON CONFLICT DO NOTHING", workspace); err != nil {
+			return err
+		}
+		var actual string
+		if err := tx.QueryRow(ctx, "SELECT name FROM relay_workspace").Scan(&actual); err != nil {
+			return err
+		}
+		if actual != workspace {
+			return errors.New("database already belongs to another workspace")
 		}
 		return nil
 	})
@@ -131,6 +148,7 @@ type Event struct {
 	Created time.Time `json:"createdAt" db:"created_at"`
 }
 type Detail struct {
+	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
 	Run
 	Input  json.RawMessage `json:"input"`
 	Output json.RawMessage `json:"output"`
@@ -161,21 +179,31 @@ func (s *Store) Enqueue(ctx context.Context, r Request) (id string, err error) {
 }
 func insert(ctx context.Context, tx pgx.Tx, r Request, schedule *string) (string, error) {
 	var id string
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return "", ErrInvalid
-	}
-	hash := sha256.Sum256(raw)
-	err = tx.QueryRow(ctx, `INSERT INTO runs(workflow,input,available_at,status,max_attempts,request_key,request_hash,schedule_id)
- VALUES($1,$2,coalesce($3::timestamptz,now()),CASE WHEN $3>now() THEN 'scheduled' ELSE 'queued' END,$4,nullif($5,''),$6,$7)
- ON CONFLICT(request_key) DO NOTHING RETURNING id`, r.Workflow, r.Input, r.RunAt, r.MaxAttempts, r.Key, hash[:], schedule).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, "SELECT id FROM runs WHERE request_key=$1 AND request_hash=$2", r.Key, hash[:]).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", fmt.Errorf("%w: idempotency key reused with different request", ErrConflict)
+	var assigned *string
+	if r.Key != "" {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return "", ErrInvalid
 		}
-		return id, err
+		hash := sha256.Sum256(raw)
+		key := sha256.Sum256([]byte(r.Key))
+		err = tx.QueryRow(ctx, `INSERT INTO submission_keys(key_hash,request_hash) VALUES($1,$2)
+   ON CONFLICT DO NOTHING RETURNING run_id`, key[:], hash[:]).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, "SELECT run_id FROM submission_keys WHERE key_hash=$1 AND request_hash=$2", key[:], hash[:]).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", fmt.Errorf("%w: idempotency key reused with different request", ErrConflict)
+			}
+			return id, err
+		}
+		if err != nil {
+			return "", err
+		}
+		assigned = &id
 	}
+	err := tx.QueryRow(ctx, `INSERT INTO runs(id,workflow,input,available_at,status,max_attempts,schedule_id)
+ VALUES(coalesce($1::uuid,gen_random_uuid()),$2,$3,coalesce($4::timestamptz,now()),CASE WHEN $4>now() THEN 'scheduled' ELSE 'queued' END,$5,$6)
+ RETURNING id`, assigned, r.Workflow, r.Input, r.RunAt, r.MaxAttempts, schedule).Scan(&id)
 	if err != nil {
 		return "", err
 	}

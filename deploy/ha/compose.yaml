@@ -1,0 +1,85 @@
+# Private failover topology. Only PostgreSQL ports are exposed on host loopback.
+x-etcd: &etcd
+  image: registry.k8s.io/etcd:3.5.21-0
+  entrypoint: ["/usr/local/bin/etcd"]
+  restart: unless-stopped
+x-quorum: &quorum
+  NO_PROXY: "${NO_PROXY:-},etcd1,etcd2,etcd3,0.0.0.0,127.0.0.1,localhost"
+  no_proxy: "${no_proxy:-},etcd1,etcd2,etcd3,0.0.0.0,127.0.0.1,localhost"
+  ETCD_DATA_DIR: /etcd-data
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_INITIAL_CLUSTER: etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+  ETCD_AUTO_COMPACTION_RETENTION: 1h
+x-pg: &pg
+  image: relay-patroni:17
+  restart: unless-stopped
+  depends_on: [etcd1, etcd2, etcd3]
+  stop_grace_period: 40s
+  shm_size: 256mb
+x-auth: &auth
+  PATRONI_SUPERUSER_PASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?required}
+  PATRONI_REPLICATION_PASSWORD: ${PATRONI_REPLICATION_PASSWORD:?required}
+  PATRONI_RESTAPI_USERNAME: control
+  PATRONI_RESTAPI_PASSWORD: ${PATRONI_RESTAPI_PASSWORD:?required}
+  NO_PROXY: "${NO_PROXY:-},pg1,pg2,pg3,etcd1,etcd2,etcd3,0.0.0.0,127.0.0.1,localhost"
+  no_proxy: "${no_proxy:-},pg1,pg2,pg3,etcd1,etcd2,etcd3,0.0.0.0,127.0.0.1,localhost"
+services:
+  etcd1:
+    <<: *etcd
+    environment:
+      <<: *quorum
+      ETCD_NAME: etcd1
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+    volumes: [etcd1:/etcd-data]
+  pg1:
+    <<: *pg
+    environment:
+      <<: *auth
+      PATRONI_NAME: pg1
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg1:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg1:8008
+    ports: ["127.0.0.1:56431:5432"]
+    volumes: [pg1:/var/lib/postgresql/data]
+  etcd2:
+    <<: *etcd
+    environment:
+      <<: *quorum
+      ETCD_NAME: etcd2
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+    volumes: [etcd2:/etcd-data]
+  pg2:
+    <<: *pg
+    environment:
+      <<: *auth
+      PATRONI_NAME: pg2
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg2:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg2:8008
+    ports: ["127.0.0.1:56432:5432"]
+    volumes: [pg2:/var/lib/postgresql/data]
+  etcd3:
+    <<: *etcd
+    environment:
+      <<: *quorum
+      ETCD_NAME: etcd3
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+    volumes: [etcd3:/etcd-data]
+  pg3:
+    <<: *pg
+    environment:
+      <<: *auth
+      PATRONI_NAME: pg3
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg3:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg3:8008
+    ports: ["127.0.0.1:56433:5432"]
+    volumes: [pg3:/var/lib/postgresql/data]
+volumes:
+  etcd1:
+  etcd2:
+  etcd3:
+  pg1:
+  pg2:
+  pg3:

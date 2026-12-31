@@ -254,3 +254,28 @@ func (s *Store) Reap(ctx context.Context) error {
 		return nil
 	})
 }
+
+// ValidLeases batches cancellation detection without issuing a write per
+// active job. A lease not present in the result must stop executing.
+type LeaseRef struct {
+	ID    string `json:"id"`
+	Lease string `json:"lease"`
+}
+
+func (s *Store) ValidLeases(ctx context.Context, refs []LeaseRef) ([]string, error) {
+	if len(refs) == 0 || len(refs) > 256 {
+		return nil, ErrInvalid
+	}
+	ids, leases := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		ids[i] = ref.ID
+		leases[i] = ref.Lease
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT r.id FROM unnest($1::text[],$2::text[]) AS q(id,lease)
+ JOIN runs AS r ON r.id=q.id::uuid AND r.lease::text=q.lease
+ WHERE r.status='running' AND r.lease_until>clock_timestamp()`, ids, leases)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

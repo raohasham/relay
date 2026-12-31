@@ -86,7 +86,7 @@ try {
     headers: { Authorization: "Bearer " + token },
   });
   assert.match(await metrics.text(), /relay_online_workers \d+/);
-  await assert.rejects(worker.cancel(id), (e) => e.status === 401);
+  await assert.rejects(worker.cancel(id), (e) => e.status === 403);
   console.log("API process restart, metrics and worker authorization passed");
 } finally {
   stop.abort();

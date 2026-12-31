@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import {
   type Handler,
   type Job,
@@ -44,8 +45,8 @@ export async function execute(
   timeoutMs: number,
   handler: Handler,
   request: (path: string, data: unknown, timeout: number) => Promise<void>,
+  controller = new AbortController(),
 ) {
-  const controller = new AbortController();
   const { signal } = controller;
   const send = (op: string, body: object = {}) =>
     request(
@@ -77,6 +78,54 @@ export async function execute(
       once: true,
     }),
   );
+  let isolated: Promise<unknown> | undefined;
+  const runIsolated = async (
+    moduleURL: URL,
+    input: unknown,
+    ctx: StepContext,
+  ) => {
+    if (moduleURL.protocol !== "file:")
+      throw new NonRetryableError("Expected a local module URL");
+    signal.throwIfAborted();
+    const { runId, attempt, idempotencyKey } = ctx;
+    const task = new Worker(new URL("./isolated.js", import.meta.url), {
+      workerData: {
+        moduleURL: moduleURL.href,
+        input,
+        context: { runId, attempt, idempotencyKey },
+      },
+      env: {},
+      execArgv: [],
+    });
+    const stop = () => {
+      isolated ??= task.terminate();
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      return await new Promise((resolve, reject) => {
+        task.once("error", reject);
+        task.once("exit", (code) =>
+          reject(
+            new Error("Isolated step exited without a result (" + code + ")"),
+          ),
+        );
+        task.once("message", (result) => {
+          if (result.ok) resolve(result.value);
+          else
+            reject(
+              result.permanent
+                ? new NonRetryableError(result.error)
+                : new Error(result.error),
+            );
+        });
+      });
+    } finally {
+      signal.removeEventListener("abort", stop);
+      stop();
+      await isolated;
+      isolated = undefined;
+    }
+  };
   let position = 0,
     busy = false,
     suspended = false;
@@ -118,14 +167,41 @@ export async function execute(
       }
       await send("begin", meta);
       signal.throwIfAborted();
-      const output = jsonValue(
-        await body({
-          signal,
-          runId: job.id,
-          attempt: job.attempt,
-          idempotencyKey: job.id + ":" + index,
-        }),
-      );
+      const idempotencyKey = job.id + ":" + index;
+      let open = true;
+      let output: unknown;
+      try {
+        output = jsonValue(
+          await body({
+            fetch: async (url, options = {}) => {
+              const check = () => {
+                signal.throwIfAborted();
+                if (!open) throw new NonRetryableError("Step already returned");
+              };
+              check();
+              await send("heartbeat");
+              check();
+              const headers = new Headers(options.headers);
+              headers.set("Idempotency-Key", idempotencyKey);
+              const combined = options.signal
+                ? AbortSignal.any([options.signal, signal])
+                : signal;
+              return fetch(url, {
+                ...options,
+                headers,
+                signal: combined,
+                redirect: "error",
+              });
+            },
+            signal,
+            runId: job.id,
+            attempt: job.attempt,
+            idempotencyKey,
+          }),
+        );
+      } finally {
+        open = false;
+      }
       signal.throwIfAborted();
       await send("checkpoint", { ...meta, output });
       return output;
@@ -139,6 +215,10 @@ export async function execute(
   const step: Step = {
     run: <T>(name: string, body: (ctx: StepContext) => T | Promise<T>) =>
       advance(name, null, body) as Promise<T>,
+    runIsolated: <T>(name: string, moduleURL: URL, input?: unknown) =>
+      advance(name, null, (ctx) =>
+        runIsolated(moduleURL, input, ctx),
+      ) as Promise<T>,
     sleep: async (value) => {
       await advance("sleep", durationMs(value));
     },
@@ -155,6 +235,9 @@ export async function execute(
     await send("complete", { position, output: jsonValue(output) });
   } catch (err) {
     if (suspended) return;
+    // Stop isolated code before the server can give the next attempt to another worker.
+    controller.abort(err);
+    await isolated;
     if (err instanceof RelayError && err.status === 409) return;
     const reason = err instanceof Error ? err.message : String(err);
     const error = Array.from(reason.replaceAll("\0", "") || "Workflow failed")

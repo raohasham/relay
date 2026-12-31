@@ -2,6 +2,10 @@
 
 Relay runs durable, sequential TypeScript workflows on Go and PostgreSQL. Workers execute your code. The API persists inputs, leases, checkpoints, timers, retries and results. The React console shows recent activity, individual step timelines and execution history.
 
+[Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+
+Relay supports database-per-tenant isolation, four access roles, scheduled archival and optional payload expiry. Workers can guard HTTP effects and terminate isolated steps on cancellation. All external effects still require downstream idempotency.
+
 ## Run with Docker Compose
 
 Use Docker with Compose v2. In a fresh checkout, generate three separate random values. The example uses hex so the database password is safe in a connection URL. Keep the resulting file private.
@@ -68,7 +72,7 @@ Use `run(name, handler, options)` for registration plus enqueue in one process. 
 | Step fails | The delay is randomized between half and all of the exponential window. The first window is one second and doubles to a maximum of 15 minutes. Attempts are counted across the whole run. |
 | Retry limit is reached | The run moves to the dead-letter queue. Redrive resets its attempt budget, retains completed steps and preserves the run ID and event history. |
 | API is offline at a cron tick | Each overdue schedule emits one catch-up run and advances to its next future tick in one transaction. Multiple missed ticks coalesce. |
-| Operator cancels | The lease is revoked. The next failed heartbeat signals cancellation to the worker. Already-issued external requests may still succeed. |
+| Operator cancels | The lease is revoked. The next lease check signals cancellation to the worker. Already-issued external requests may still succeed. |
 
 **External effects have at-least-once delivery semantics.** A process may crash after a payment succeeds and before Relay saves the result. Use the supplied `idempotencyKey` with the receiving service or a durable uniqueness constraint. Keep side effects inside awaited steps. Payloads and results are JSON. Do not depend on object property ordering during replay.
 
@@ -97,7 +101,7 @@ The sandbox starts three sample worker loops and submits up to 720 example jobs.
 
 ## Verification
 
-Use an isolated test database. The PostgreSQL unit and integration suite creates and removes its own schemas. The restart and HTTP suites write test runs into the configured database.
+Use an isolated test database with a role allowed to create temporary test databases for the tenant suite. The PostgreSQL unit and integration suite creates and removes its own schemas. The restart and HTTP suites write test runs into the configured database.
 
 ```sh
 npm ci
@@ -114,6 +118,7 @@ Run the remaining tests against a disposable server with a two-second lease. The
 npx playwright install chromium
 export RELAY_URL=http://127.0.0.1:3100
 export RELAY_TOKEN="$(openssl rand -hex 32)"
+export RELAY_VIEWER_TOKEN="$(openssl rand -hex 32)"
 DATABASE_URL="$TEST_DATABASE_URL" RELAY_DEV=false RELAY_LEASE=2s RELAY_ADDR=127.0.0.1:3100 bin/relay &
 pid=$!
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$RELAY_URL/readyz"

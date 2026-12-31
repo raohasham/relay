@@ -12,14 +12,14 @@ import {
   type Worker,
   type Schedule,
 } from "./data";
-import { Flow, Notice } from "./ui";
+import { Flow, Notice, Badge, CopyID } from "./ui";
 
 export function Workflows({
   workflows,
   start,
 }: {
   workflows: Workflow[];
-  start: (name: string) => void;
+  start?: (name: string) => void;
 }) {
   return (
     <div className="card scroll">
@@ -53,10 +53,12 @@ export function Workflows({
               <td>{w.dead}</td>
               <td>{w.last ? age(w.last) : "—"}</td>
               <td>
-                <button className="btn" onClick={() => start(w.name)}>
-                  <Play size={13} />
-                  Trigger
-                </button>
+                {start && (
+                  <button className="btn" onClick={() => start(w.name)}>
+                    <Play size={13} />
+                    Trigger
+                  </button>
+                )}
               </td>
             </tr>
           ))}
@@ -125,7 +127,7 @@ export function Workers() {
     </div>
   );
 }
-export function Schedules() {
+export function Schedules({ writable }: { writable: boolean }) {
   const { data, error } = useData<Schedule[]>("schedules");
   const [failure, set] = useState("");
   async function remove(s: Schedule) {
@@ -168,13 +170,15 @@ export function Schedules() {
               <td>{s.maxAttempts}</td>
               <td>{date(s.nextAt)}</td>
               <td>
-                <button
-                  className="icon"
-                  title="Delete schedule"
-                  onClick={() => remove(s)}
-                >
-                  <Trash2 size={16} />
-                </button>
+                {writable && (
+                  <button
+                    className="icon"
+                    title="Delete schedule"
+                    onClick={() => remove(s)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
               </td>
             </tr>
           ))}
@@ -183,10 +187,96 @@ export function Schedules() {
       {!data?.length && (
         <div className="empty">
           {data
-            ? "Create a schedule to run a workflow on a recurring basis."
+            ? writable
+              ? "Create a schedule to run a workflow on a recurring basis."
+              : "No recurring schedules."
             : "Loading schedules…"}
         </div>
       )}
     </div>
+  );
+}
+
+interface ArchiveEntry {
+  id: string;
+  workflow: string;
+  archivedAt: string;
+  status: "completed" | "canceled";
+}
+export function ArchiveList() {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const { data, error } = useData<ArchiveEntry[]>(
+    "archive?cursor=" + (cursors.at(-1) ?? ""),
+    15000,
+  );
+  return (
+    <section className="card table-card">
+      <div className="section-title">
+        <h2>Archived runs</h2>
+        <small>Completed and canceled workflows</small>
+      </div>
+      <Notice error={error} />
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Workflow</th>
+              <th>Run ID</th>
+              <th>Status</th>
+              <th>Archived</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data?.map((r) => (
+              <tr
+                className="click"
+                key={r.id}
+                onClick={() => {
+                  location.hash = route("Archive") + "?id=" + r.id;
+                }}
+              >
+                <td>
+                  <button
+                    className="link-row"
+                    aria-label={"Inspect " + r.workflow}
+                  >
+                    <Flow name={r.workflow} />
+                  </button>
+                </td>
+                <td>
+                  <CopyID id={r.id} />
+                </td>
+                <td>
+                  <Badge value={r.status} />
+                </td>
+                <td>{date(r.archivedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!data?.length && (
+        <div className="empty">
+          {data ? "No archived runs on this page." : "Loading archives…"}
+        </div>
+      )}
+      <div className="pagination">
+        <span>Page {cursors.length + 1}</span>
+        <button
+          className="btn"
+          disabled={!cursors.length}
+          onClick={() => setCursors(cursors.slice(0, -1))}
+        >
+          Previous
+        </button>
+        <button
+          className="btn"
+          disabled={data?.length !== 50}
+          onClick={() => setCursors([...cursors, data![49]!.id])}
+        >
+          Next
+        </button>
+      </div>
+    </section>
   );
 }

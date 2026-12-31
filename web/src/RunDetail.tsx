@@ -3,7 +3,15 @@ import { Ban, Check, Clock3, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { date, api, duration, refresh, useData, type Detail } from "./data";
 import { Badge, CopyID, Flow, Modal, Notice } from "./ui";
 
-export function RunDetail({ id, close }: { id: string; close: () => void }) {
+export function RunDetail({
+  id,
+  close,
+  writable,
+}: {
+  id: string;
+  close: () => void;
+  writable: boolean;
+}) {
   const { data: run, error } = useData<Detail>("runs/" + id, 2000);
   const [tab, setTab] = useState("Steps");
   const [busy, setBusy] = useState(false),
@@ -36,6 +44,9 @@ export function RunDetail({ id, close }: { id: string; close: () => void }) {
               <Badge value={run.status} />
             </div>
             <CopyID id={id} full />
+            {run.archivedAt && (
+              <p className="teal">Archived {date(run.archivedAt)}</p>
+            )}
             <dl className="facts">
               <div>
                 <dt>Created</dt>
@@ -156,7 +167,7 @@ export function RunDetail({ id, close }: { id: string; close: () => void }) {
                 )}
               </pre>
             )}
-            {run.status === "dead" ? (
+            {!writable ? null : run.status === "dead" ? (
               <button
                 disabled={busy}
                 className="btn primary"

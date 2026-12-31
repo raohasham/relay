@@ -170,13 +170,13 @@ export function Login({ done }: { done: () => void }) {
             done();
           } catch {
             sessionStorage.removeItem("relay-token");
-            set("Check your operator token and try again.");
+            set("Check your operator token or viewer token and try again.");
           }
         }}
       >
         <Notice error={error} />
         <label>
-          Operator token
+          Operator token or viewer token
           <input type="password" name="token" required />
         </label>
         <small>Stored for this browser tab only.</small>

@@ -130,3 +130,31 @@ test("operator can disconnect and authenticate again", async ({ page }) => {
   await tab.getByRole("button", { name: "Disconnect" }).click();
   await expect(tab.getByLabel("Operator token")).toBeVisible();
 });
+
+test("viewer can inspect runs but cannot modify them", async ({ page }) => {
+  test.skip(!process.env.RELAY_VIEWER_TOKEN, "Requires a read-only credential");
+  const tab = await page.context().newPage();
+  await tab.addInitScript(
+    (token) => sessionStorage.setItem("relay-token", token),
+    process.env.RELAY_VIEWER_TOKEN,
+  );
+  await tab.goto("/");
+  await expect(tab.getByText("Read only")).toBeVisible();
+  await expect(tab.getByRole("button", { name: "Trigger run" })).toHaveCount(0);
+  const name = unique();
+  const { id } = await new Relay().start(name);
+  await tab.goto("/#/runs?id=" + id);
+  const modal = tab.getByRole("dialog");
+  await expect(modal.getByText(name)).toBeVisible();
+  await expect(modal.getByText("Cancel run")).toHaveCount(0);
+  await modal.getByLabel("Close").click();
+  await tab.getByRole("link", { name: "Schedules" }).click();
+  await expect(
+    tab.getByRole("button", { name: "Create schedule" }),
+  ).toHaveCount(0);
+  await new Relay().cancel(id);
+  await tab.getByRole("link", { name: "Archive" }).click();
+  await expect(
+    tab.getByRole("heading", { name: "Archived runs" }),
+  ).toBeVisible();
+});

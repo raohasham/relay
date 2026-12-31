@@ -182,3 +182,70 @@ test("concurrent workers drain the queue without duplicate successful steps", as
   assert.equal(calls.size, 64);
   for (const n of calls.values()) assert.equal(n, 1);
 });
+
+test("isolated steps stop non-cooperative code on cancel and timeout", async (t) => {
+  const { createServer } = await import("node:http");
+  const events = [];
+  const server = createServer((req, res) => {
+    events.push(req.url);
+    res.end("ok");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const url = "http://127.0.0.1:" + server.address().port;
+  const name = "isolate-" + randomUUID();
+  const client = new Relay().define(name, (step, input) =>
+    step.runIsolated(
+      "effect",
+      new URL("./isolated-effect.mjs", import.meta.url),
+      { url, block: input },
+    ),
+  );
+  work(t, client, { timeoutMs: 1200, concurrency: 3 });
+  const normal = await client.start(name, { input: false });
+  assert.equal((await until(normal.id, "completed")).output, normal.id + ":0");
+  const cancel = await client.start(name, { input: true, maxAttempts: 1 });
+  for (let i = 0; i < 80 && events.length < 3; i++) await delay(25);
+  assert.equal(events.length, 3);
+  await client.cancel(cancel.id);
+  const timeout = await client.start(name, { input: true, maxAttempts: 1 });
+  assert.match((await until(timeout.id, "dead")).error, /timed out/);
+  await delay(1100);
+  assert.deepEqual(events, ["/started", "/sent", "/started", "/started"]);
+  assert.equal((await client.get(cancel.id)).status, "canceled");
+});
+
+test("guarded HTTP rechecks lease, sets a stable key and aborts in-flight I/O", async (t) => {
+  const { createServer } = await import("node:http");
+  let closed = false;
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers["idempotency-key"]);
+    res.on("close", () => {
+      closed = true;
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const name = "http-" + randomUUID();
+  const client = new Relay().define(name, (step) =>
+    step.run("notify", async (ctx) => {
+      await ctx.fetch("http://127.0.0.1:" + server.address().port, {
+        method: "POST",
+      });
+    }),
+  );
+  work(t, client);
+  const { id } = await client.start(name);
+  for (let i = 0; i < 80 && !seen.length; i++) await delay(25);
+  assert.deepEqual(seen, [id + ":0"]);
+  await client.cancel(id);
+  for (let i = 0; i < 80 && !closed; i++) await delay(25);
+  assert.equal(closed, true);
+  assert.equal((await client.get(id)).status, "canceled");
+});
