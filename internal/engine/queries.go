@@ -93,7 +93,13 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Run, error) {
 		add("strpos(lower(workflow||' '||id::text),lower($%d))>0", f.Search)
 	}
 	if f.Cursor != "" {
-		add("(created_at,id)<(SELECT created_at,id FROM runs WHERE id=$%d)", f.Cursor)
+		// Retention can move the cursor between page requests. Its original
+		// ordering key is still available in the archived snapshot.
+		add(`(created_at,id)<(
+			SELECT created_at,id FROM runs WHERE id=$%[1]d
+			UNION ALL
+			SELECT (snapshot->>'createdAt')::timestamptz,id FROM run_archives WHERE id=$%[1]d
+		)`, f.Cursor)
 	}
 	return collect[Run](ctx, s.Pool, sql+fmt.Sprintf(" ORDER BY created_at DESC,id DESC LIMIT %d", f.Limit), args...)
 }

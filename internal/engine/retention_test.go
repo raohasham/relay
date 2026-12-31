@@ -116,3 +116,31 @@ func TestFailedArchiveLeavesRunIntact(t *testing.T) {
 		t.Fatal("archive failure lost original run")
 	}
 }
+
+func TestListContinuesAfterCursorArchived(t *testing.T) {
+	s := database(t)
+	ctx := t.Context()
+	for range 3 {
+		_, err := s.Enqueue(ctx, Request{Workflow: "order"})
+		check(t, err)
+	}
+	// Equal timestamps force the UUID tie-breaker on both sides of archival.
+	_, err := s.Pool.Exec(ctx, "UPDATE runs SET created_at=now()-interval '3 days'")
+	check(t, err)
+	rows, err := s.List(ctx, Filter{})
+	check(t, err)
+	cursor := rows[1].ID
+	check(t, s.Apply(ctx, cursor, "cancel", Action{}))
+	_, err = s.Pool.Exec(ctx, "UPDATE runs SET finished_at=now()-interval '2 days' WHERE id=$1", cursor)
+	check(t, err)
+	result, err := s.Retain(ctx, Retention{ArchiveAfter: time.Hour})
+	check(t, err)
+	if result.Archived != 1 {
+		t.Fatalf("expected one archive, got %+v", result)
+	}
+	page, err := s.List(ctx, Filter{Workflow: "order", Cursor: cursor, Limit: 1})
+	check(t, err)
+	if len(page) != 1 || page[0].ID != rows[2].ID {
+		t.Fatalf("expected older run %s, got %+v", rows[2].ID, page)
+	}
+}
