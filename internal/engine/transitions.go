@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +72,7 @@ func (s *Store) Claim(ctx context.Context, w Worker) (*Job, error) {
 }
 
 type Action struct {
+	RequestID string          `json:"-"` // Idempotency-Key header, never accepted from the body.
 	Lease     string          `json:"lease"`
 	Position  int             `json:"position"`
 	Name      string          `json:"name"`
@@ -87,6 +90,9 @@ type locked struct {
 }
 
 func (s *Store) Apply(ctx context.Context, id, action string, a Action) error {
+	if len(a.RequestID) > 200 {
+		return ErrInvalid
+	}
 	if len(a.Output) > 256<<10 || len(a.Error) > 4096 {
 		return fmt.Errorf("%w: output or error too large", ErrInvalid)
 	}
@@ -146,13 +152,32 @@ func (s *Store) Apply(ctx context.Context, id, action string, a Action) error {
 
 func advance(ctx context.Context, tx pgx.Tx, r locked, action string, a Action) error {
 	id, count := r.id, r.next
-	if a.Position != count {
+	// Replays still require the live lease checked under the run lock in Apply.
+	// Bind the receipt to the operation, lease, request key and full payload.
+	var receipt, saved []byte
+	if a.RequestID != "" && (action == "begin" || action == "checkpoint") {
+		raw, err := json.Marshal([]any{action, a.RequestID, a})
+		if err != nil {
+			return ErrInvalid
+		}
+		hash := sha256.Sum256(raw)
+		receipt = hash[:]
+	}
+	repeatCheckpoint := action == "checkpoint" && receipt != nil && a.Position == count-1
+	if a.Position != count && !repeatCheckpoint {
 		return fmt.Errorf("%w: checkpoint out of order", ErrConflict)
 	}
 	var name, kind, status string
-	err := tx.QueryRow(ctx, "SELECT name,kind,status FROM steps WHERE run_id=$1 AND position=$2", id, count).Scan(&name, &kind, &status)
+	err := tx.QueryRow(ctx, "SELECT name,kind,status,receipt FROM steps WHERE run_id=$1 AND position=$2", id, a.Position).Scan(&name, &kind, &status, &saved)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if receipt != nil && bytes.Equal(receipt, saved) &&
+		((action == "begin" && status == "running") || (repeatCheckpoint && status == "completed")) {
+		return nil
+	}
+	if repeatCheckpoint {
+		return ErrConflict
 	}
 	if action == "complete" {
 		if status != "" {
@@ -170,7 +195,7 @@ func advance(ctx context.Context, tx pgx.Tx, r locked, action string, a Action) 
 		if r.historyBytes+int64(len(a.Output)) > 4<<20 {
 			return fmt.Errorf("%w: workflow history exceeds 4 MiB", ErrInvalid)
 		}
-		_, err = tx.Exec(ctx, `UPDATE steps SET status='completed',output=$3,finished_at=clock_timestamp() WHERE run_id=$1 AND position=$2`, id, count, a.Output)
+		_, err = tx.Exec(ctx, `UPDATE steps SET status='completed',output=$3,receipt=$4,finished_at=clock_timestamp() WHERE run_id=$1 AND position=$2`, id, count, a.Output, receipt)
 		if err != nil {
 			return err
 		}
@@ -196,8 +221,8 @@ func advance(ctx context.Context, tx pgx.Tx, r locked, action string, a Action) 
 	if status != "" && (status != "failed" || name != a.Name || kind != "run") {
 		return ErrConflict
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO steps(run_id,position,name,kind,status) VALUES($1,$2,$3,'run','running')
- ON CONFLICT(run_id,position) DO UPDATE SET status='running',started_at=clock_timestamp(),finished_at=NULL`, id, count, a.Name)
+	_, err = tx.Exec(ctx, `INSERT INTO steps(run_id,position,name,kind,status,receipt) VALUES($1,$2,$3,'run','running',$4)
+ ON CONFLICT(run_id,position) DO UPDATE SET status='running',receipt=excluded.receipt,started_at=clock_timestamp(),finished_at=NULL`, id, count, a.Name, receipt)
 	if err != nil {
 		return err
 	}

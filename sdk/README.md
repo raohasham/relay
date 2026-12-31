@@ -55,3 +55,9 @@ await step.run("notify", async ctx => {
 ```
 
 For CPU-heavy or non-cooperative code use `await step.runIsolated("compute", new URL("./compute.mjs", import.meta.url), input)`. Export a default function accepting the input and `{runId,attempt,idempotencyKey}`. It executes in a disposable Node worker thread with an empty environment. Relay terminates it on timeout or detected lease loss. Use only trusted modules. Threads share the host's filesystem permissions and cannot undo a request already accepted by a third party. Ordinary in-process steps should honor `ctx.signal`. Active leases are checked in batches every 500 ms, independently of renewals. Detection can take longer during network outages.
+
+## Network interruptions
+
+Upgrade every API replica through migration 004 before deploying SDK 0.2 workers. The SDK makes up to three attempts for keyed submissions and leased writes after transport failures or HTTP 408, 500, 502, 503 and 504. It reuses the serialized body and the step request identity. A replayed step write requires the original live lease. Repeated release commands are fenced once the lease is gone. These HTTP retries do not increment a workflow's attempt count.
+
+Supply a stable application key to `start` and retain it across producer restarts. An unkeyed submission, a schedule creation and a claim are never automatically retransmitted. If a keyed submission remains ambiguous, repeat the same submission with the original key. Always deduplicate external effects at the receiving service.

@@ -134,6 +134,12 @@ func (s Server) routes() http.Handler {
 		}
 		mux.HandleFunc("POST /v1/runs/{id}/"+action, s.route(permission, func(r *http.Request) (any, error) {
 			return decode(r, func(ctx context.Context, a engine.Action) (any, error) {
+				if action == "begin" || action == "checkpoint" {
+					if len(r.Header.Values("Idempotency-Key")) > 1 {
+						return nil, engine.ErrInvalid
+					}
+					a.RequestID = r.Header.Get("Idempotency-Key")
+				}
 				return nil, db.Apply(ctx, r.PathValue("id"), action, a)
 			})
 		}))

@@ -129,7 +129,7 @@ export async function execute(
   let position = 0,
     busy = false,
     suspended = false;
-  let failed: unknown;
+  let failed: { reason: unknown } | undefined;
   const pause = new Error("Durable sleep");
   // History is a strict prefix. A changed name, kind, duration or shorter
   // execution indicates an incompatible deployment, never a fresh step.
@@ -140,7 +140,7 @@ export async function execute(
   ) => {
     signal.throwIfAborted();
     if (suspended) throw pause;
-    if (failed) throw failed;
+    if (failed) throw failed.reason;
     if (busy) throw new NonRetryableError("Await each step sequentially");
     if (!identifier.test(name))
       throw new NonRetryableError("Invalid step name");
@@ -206,8 +206,8 @@ export async function execute(
       await send("checkpoint", { ...meta, output });
       return output;
     } catch (err) {
-      failed = err ?? new Error("Step failed");
-      throw failed;
+      failed = { reason: err ?? new Error("Step failed") };
+      throw failed.reason;
     } finally {
       busy = false;
     }
@@ -229,7 +229,7 @@ export async function execute(
       stopped,
     ]);
     if (suspended) return;
-    if (failed) throw failed;
+    if (failed) throw failed.reason;
     if (busy || position < job.steps.length)
       throw new NonRetryableError("Incomplete workflow history");
     await send("complete", { position, output: jsonValue(output) });

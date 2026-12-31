@@ -259,3 +259,55 @@ func BenchmarkLifecycle(b *testing.B) {
 	}
 	b.ReportMetric(float64(done)/b.Elapsed().Seconds(), "runs/s")
 }
+
+func TestStepReceiptRequiresSameOperationAndLiveLease(t *testing.T) {
+	s, ctx := database(t), t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order"})
+	check(t, err)
+	job, err := s.Claim(ctx, worker)
+	check(t, err)
+	a := Action{Name: "charge", Lease: job.Lease, RequestID: "start-id"}
+	conflict := func(action string, body Action) {
+		t.Helper()
+		if err := s.Apply(ctx, id, action, body); !errors.Is(err, ErrConflict) {
+			t.Fatalf("expected %s conflict, got %v", action, err)
+		}
+	}
+	check(t, s.Apply(ctx, id, "begin", a))
+	check(t, s.Apply(ctx, id, "heartbeat", Action{Lease: job.Lease}))
+	check(t, s.Apply(ctx, id, "begin", a))
+	changed := a
+	changed.Name = "email"
+	conflict("begin", changed)
+	changed = a
+	changed.RequestID = "other-id"
+	conflict("begin", changed)
+	b := Action{Name: "charge", Lease: job.Lease, RequestID: "write-id", Output: json.RawMessage("42")}
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			if err := s.Apply(ctx, id, "checkpoint", b); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	conflict("begin", a)
+	changed = b
+	changed.Output = json.RawMessage("43")
+	conflict("checkpoint", changed)
+	changed = b
+	changed.Lease = "stale"
+	conflict("checkpoint", changed)
+	changed = b
+	changed.RequestID = ""
+	conflict("checkpoint", changed)
+	d, err := s.Get(ctx, id)
+	check(t, err)
+	if len(d.Events) != 4 || len(d.Steps) != 1 || string(d.Steps[0].Output) != "42" {
+		t.Fatalf("unexpected history %+v", d)
+	}
+	_, err = s.Pool.Exec(ctx, "UPDATE runs SET lease_until=now()-interval '1s'")
+	check(t, err)
+	conflict("checkpoint", b)
+}
