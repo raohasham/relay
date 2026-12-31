@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { retryDelay } from "./transport.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 export { RelayError, NonRetryableError, durationMs } from "./types.js";
@@ -89,13 +90,9 @@ export class Relay {
             ![408, 500, 502, 503, 504].includes(err.status))
         )
           throw err;
-        await delay(
-          (retryAfterMs ?? 0) + (25 + Math.random() * 25) * 2 ** attempt,
-          undefined,
-          {
-            signal: options.signal,
-          },
-        );
+        await delay(retryDelay(attempt, retryAfterMs), undefined, {
+          signal: options.signal,
+        });
       }
     }
   }

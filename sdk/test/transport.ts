@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Relay } from "../dist/index.js";
+import { retryDelay } from "../dist/transport.js";
+
+test("throttled producers spread out after Retry-After while lease retries remain short", () => {
+  assert.equal(retryDelay(0, 1000, 0), 1000);
+  assert.equal(retryDelay(0, 1000, 0.5), 1500);
+  assert.equal(retryDelay(1, 1000, 0.5), 2000);
+  assert.equal(retryDelay(1, 5000, 0.75), 6500);
+  assert.equal(retryDelay(1, undefined, 0.5), 75);
+});
 
 test("keyed submissions respect backpressure and freeze payloads across bounded retries", async (t) => {
   const bodies: unknown[] = [];
