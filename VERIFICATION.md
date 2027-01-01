@@ -2,7 +2,23 @@
 
 These measurements come from one four-vCPU Cloud machine. Use them as reproduction targets for this test setup. Actual throughput depends on database topology, payload size, step latency and worker capacity.
 
-## SDK 0.2 release checks
+## 0.2.0-beta.1 integrated checks
+
+These checks combine the four issue fixes, deployment changes and the worker reservation protocol. All network interruptions and leader changes used local disposable services.
+
+| Scenario | Observed result |
+| --- | --- |
+| Two APIs and four independent Node workers | 10,800 workflows completed over a two-minute submission window at 90/s. Reconciled every run, 540 planned retries and 21,600 unique simulated effect keys. Zero reported errors or duplicate keys. |
+| Latency with claim confirmation | Submission p95 89.7 ms. Creation to completion p50 102 ms, p95 1,226 ms, p99 1,777 ms, maximum 3,482 ms. The test included deliberate sleeps and backoff. |
+| Last-attempt delivery | Dropping the successful claim response previously produced a dead letter before the handler started. Dropping both that reply and the first confirmation reply now completed with one attempt, one effect and a replacement lease. A confirmed worker crash still exhausted a one-attempt job. |
+| Migration from schema 003 | Four concurrent migrators preserved live claims, failed an expired legacy lease normally, preserved the keyed submission and let the active worker finish its checkpoint. |
+| Database failover | After stopping the synchronous primary, another became ready in 24.411 seconds. Interrupted work and sleep recovered, the invoice ran once and the old primary rejoined as a replica. This exercise uses a single host. |
+| Distribution | An external TypeScript project installed the SDK tarball offline, compiled in strict mode, connected to the packaged API and completed an idempotent submission, sleep and isolated computation. |
+| Recovery and access | Verified TLS with a local CA, separate PostgreSQL privileges, purge of expired archives, logical restore to a fresh database, schedule, deduplication, dead-letter redrive and checkpoint replay. |
+
+For the [release build and packaged consumer](INSTALL.md#build-from-a-git-checkout), use a clean output directory. For the load test below, set `LOAD_RATE=90` and `LOAD_SECONDS=120`. Run both APIs with `RELAY_MAX_INFLIGHT_SUBMISSIONS=6`. The measurements include other lightweight activity on the host. Measure your own workload and topology before setting availability and capacity targets.
+
+## Earlier SDK 0.2 checks
 
 | Scenario | Observed result |
 | --- | --- |

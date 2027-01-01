@@ -76,6 +76,10 @@ for attempt in {1..10}; do
 done
 grep -q "BEGIN CERTIFICATE" "$NODE_EXTRA_CA_CERTS"
 curl --noproxy localhost -fsS --retry 10 --retry-delay 1 --retry-all-errors --cacert "$NODE_EXTRA_CA_CERTS" "$RELAY_URL/readyz"
+# Verify public assets from the non-root production image over the real edge.
+for asset in / /relay.svg; do
+  curl --noproxy localhost -fsS --cacert "$NODE_EXTRA_CA_CERTS" "$RELAY_URL$asset" >/dev/null
+done
 node tests/recovery.mjs seed "$tmp/run.json"
 # The API archived the new run in seed, so its purge pass also committed.
 test "$(database psql -X -U relay_owner -d original -At -v ON_ERROR_STOP=1 \

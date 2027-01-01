@@ -2,7 +2,9 @@
 
 Relay runs durable, sequential TypeScript workflows on Go and PostgreSQL. Workers execute your code. The API persists inputs, leases, checkpoints, timers, retries and results. The React console shows recent activity, individual step timelines and execution history.
 
-[Production deployment](deploy/production/README.md) · [Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+[Install the beta](INSTALL.md) · [Production deployment](deploy/production/README.md) · [Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+
+**0.2.0-beta.1** is available under the [MIT license](LICENSE). Build the SDK and Linux server from Git with the [release instructions](INSTALL.md#build-from-a-git-checkout).
 
 Relay supports database-per-tenant isolation, four access roles, scheduled archival and optional payload expiry. Workers can guard HTTP effects and terminate isolated steps on cancellation. All external effects still require downstream idempotency.
 

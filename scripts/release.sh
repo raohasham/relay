@@ -33,17 +33,11 @@ cp -r web/dist "$dest/web/"
 mkdir -p "$dest/sdk" "$dest/deploy/production"
 cp sdk/README.md "$dest/sdk/"
 cp deploy/production/grants.sql "$dest/deploy/production/"
+cp INSTALL.md "$dest/"
 cp README.md OPERATIONS.md VERIFICATION.md LICENSE "$dest/"
 printf '%s\n' "$revision" > "$dest/REVISION"
-cp "$(go env GOROOT)/LICENSE" "$dest/licenses/Go"
-go list -deps -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}@{{.Module.Version}} {{.Module.Dir}}{{end}}{{end}}' ./cmd/relay |
-  sort -u | while read -r name dir; do
-    [[ -n "$name" ]] || continue
-    cp "$dir/LICENSE" "$dest/licenses/${name//\//_}"
-  done
-for dep in react react-dom scheduler lucide-react @fontsource-variable/inter; do
-  cp "node_modules/$dep/LICENSE" "$dest/licenses/${dep//\//_}"
-done
+sh scripts/notices.sh server "$dest/licenses"
+sh scripts/notices.sh ui "$dest/licenses"
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$tmp" -cf - relay | gzip -n > "$out/relay-$version-linux-amd64.tar.gz"
 cd "$out"
 sha256sum ./*.tgz ./*.tar.gz ./*.zip > SHA256SUMS
