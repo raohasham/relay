@@ -80,3 +80,25 @@ test("a conflict on the current lease stops without dispatching the step or repo
   assert.deepEqual(calls, ["runs/parent/begin"]);
   assert.equal(dispatched, false);
 });
+
+test("a rejected reservation never enters the handler or reports a failure", async () => {
+  for (const status of [409, 503]) {
+    let entered = false;
+    const calls: string[] = [];
+    const promise = execute(
+      { ...job, confirmationRequired: true },
+      1000,
+      () => {
+        entered = true;
+      },
+      async (path) => {
+        calls.push(path);
+        throw new RelayError(status, "unavailable");
+      },
+    );
+    if (status === 409) await promise;
+    else await assert.rejects(promise, { status });
+    assert.equal(entered, false);
+    assert.deepEqual(calls, ["runs/parent/heartbeat"]);
+  }
+});

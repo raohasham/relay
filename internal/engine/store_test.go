@@ -311,3 +311,71 @@ func TestStepReceiptRequiresSameOperationAndLiveLease(t *testing.T) {
 	check(t, err)
 	conflict("checkpoint", b)
 }
+
+func TestUnconfirmedDeliveryAndFencing(t *testing.T) {
+	s := database(t)
+	ctx := t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order", MaxAttempts: 1})
+	check(t, err)
+	w := worker
+	w.Confirm = true
+	claim := func() *Job {
+		t.Helper()
+		job, err := s.Claim(ctx, w)
+		check(t, err)
+		if job == nil || job.ID != id || job.Attempt != 1 || !job.ConfirmationRequired {
+			t.Fatalf("unexpected reservation %+v", job)
+		}
+		return job
+	}
+	expire := func() {
+		t.Helper()
+		_, err = s.Pool.Exec(ctx, "UPDATE runs SET lease_until=now()-interval '1 second' WHERE id=$1", id)
+		check(t, err)
+		check(t, s.Reap(ctx))
+		check(t, s.Reap(ctx))
+	}
+	first := claim()
+	a := Action{Lease: first.Lease, Name: "charge", Duration: 1, Error: "undelivered"}
+	for _, op := range []string{"begin", "checkpoint", "sleep", "fail", "complete"} {
+		if err := s.Apply(ctx, id, op, a); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s on pending reservation: %v", op, err)
+		}
+	}
+	expire()
+	second := claim()
+	if err := s.Apply(ctx, id, "heartbeat", a); !errors.Is(err, ErrConflict) {
+		t.Fatalf("old confirmation accepted: %v", err)
+	}
+	a.Lease = second.Lease
+	check(t, s.Apply(ctx, id, "heartbeat", a))
+	check(t, s.Apply(ctx, id, "heartbeat", a))
+	check(t, s.Apply(ctx, id, "begin", a))
+	expire()
+	d, err := s.Get(ctx, id)
+	check(t, err)
+	if d.Status != "dead" || d.Attempt != 1 || len(d.Steps) != 1 || d.Steps[0].Status != "failed" {
+		t.Fatalf("confirmed worker death should spend the attempt: %+v", d)
+	}
+}
+
+func TestCancelUnconfirmedDelivery(t *testing.T) {
+	s := database(t)
+	ctx := t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order"})
+	check(t, err)
+	w := worker
+	w.Confirm = true
+	job, err := s.Claim(ctx, w)
+	check(t, err)
+	check(t, s.Apply(ctx, id, "cancel", Action{}))
+	if err := s.Apply(ctx, id, "heartbeat", Action{Lease: job.Lease}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("canceled reservation revived: %v", err)
+	}
+	check(t, s.Reap(ctx))
+	other, err := s.Claim(ctx, w)
+	check(t, err)
+	if other != nil {
+		t.Fatal("canceled job redelivered")
+	}
+}

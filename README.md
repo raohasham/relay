@@ -69,6 +69,7 @@ Use `run(name, handler, options)` for registration plus enqueue in one process. 
 | Situation | Relay behavior |
 | --- | --- |
 | Submission is retried | An optional globally unique request key deduplicates the same serialized request. A changed request with the same key returns HTTP 409. |
+| A claim response is lost | The SDK confirms delivery with a heartbeat before running the handler. An unconfirmed claim is requeued on expiry with the same attempt number. |
 | A step acknowledgement is lost | SDK 0.2 retries the same write. The API recognizes an identical begin or checkpoint from the current lease and preserves a single audit event. Upgrade all API replicas before workers. |
 | Two workers request a job | A PostgreSQL transaction uses `FOR UPDATE SKIP LOCKED` and issues a new lease. The SDK limits in-flight claims to the worker's configured concurrency. |
 | Worker dies mid-step | The reaper handles expired leases. The next worker replays saved results and retries the unfinished operation with the same step key. Expired or superseded leases cannot modify state. |

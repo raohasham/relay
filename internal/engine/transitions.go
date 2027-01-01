@@ -13,6 +13,7 @@ import (
 )
 
 type Worker struct {
+	Confirm     bool     `json:"-"` // Negotiated by the claim endpoint, never a registration setting.
 	ID          string   `json:"id"`
 	Workflows   []string `json:"workflows"`
 	Concurrency int      `json:"concurrency"`
@@ -50,8 +51,8 @@ func (s *Store) Claim(ctx context.Context, w Worker) (*Job, error) {
     AND available_at<=now() ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
    )
    UPDATE runs r SET worker=$2, lease=gen_random_uuid(),lease_until=clock_timestamp()+$3::bigint*interval '1 ms',
-   status='running',started_at=coalesce(started_at,now()) FROM candidate c WHERE r.id=c.id RETURNING r.id,r.lease`,
-			w.Workflows, w.ID, s.Lease.Milliseconds()).Scan(&id, &lease)
+   status='running',claim_confirmed=$4,started_at=coalesce(started_at,now()) FROM candidate c WHERE r.id=c.id RETURNING r.id,r.lease`,
+			w.Workflows, w.ID, s.Lease.Milliseconds(), !w.Confirm).Scan(&id, &lease)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -65,7 +66,7 @@ func (s *Store) Claim(ctx context.Context, w Worker) (*Job, error) {
 			return err
 		}
 		data, err := detail(ctx, tx, id, false)
-		job = &Job{data, lease, s.Lease.Milliseconds()}
+		job = &Job{Detail: data, Lease: lease, LeaseMs: s.Lease.Milliseconds(), ConfirmationRequired: w.Confirm}
 		return err
 	})
 	return job, err
@@ -87,6 +88,7 @@ type locked struct {
 	attempt, maxAttempts int
 	next                 int
 	historyBytes         int64
+	confirmed            bool
 }
 
 func (s *Store) Apply(ctx context.Context, id, action string, a Action) error {
@@ -100,7 +102,7 @@ func (s *Store) Apply(ctx context.Context, id, action string, a Action) error {
 		r := locked{id: id}
 		var owns bool
 		// Lock first, then check expiry against the current clock, even after waiting.
-		err := tx.QueryRow(ctx, `SELECT status,attempt,max_attempts,next_step,history_bytes FROM runs WHERE id=$1 FOR UPDATE`, id).Scan(&r.status, &r.attempt, &r.maxAttempts, &r.next, &r.historyBytes)
+		err := tx.QueryRow(ctx, `SELECT status,attempt,max_attempts,next_step,history_bytes,claim_confirmed FROM runs WHERE id=$1 FOR UPDATE`, id).Scan(&r.status, &r.attempt, &r.maxAttempts, &r.next, &r.historyBytes, &r.confirmed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrMissing
 		}
@@ -130,12 +132,12 @@ func (s *Store) Apply(ctx context.Context, id, action string, a Action) error {
 		if err != nil {
 			return err
 		}
-		if !owns {
+		if !owns || (!r.confirmed && action != "heartbeat") {
 			return ErrConflict
 		}
 		switch action {
 		case "heartbeat":
-			_, err = tx.Exec(ctx, "UPDATE runs SET lease_until=clock_timestamp()+$2::bigint*interval '1 ms' WHERE id=$1", id, s.Lease.Milliseconds())
+			_, err = tx.Exec(ctx, "UPDATE runs SET claim_confirmed=true,lease_until=clock_timestamp()+$2::bigint*interval '1 ms' WHERE id=$1", id, s.Lease.Milliseconds())
 			return err
 		case "fail":
 			if a.Error == "" {
@@ -258,20 +260,33 @@ func (s *Store) fail(ctx context.Context, tx pgx.Tx, r locked, msg string, perma
 
 func (s *Store) Reap(ctx context.Context) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id,attempt,max_attempts FROM runs WHERE status='running' AND lease_until<=now()
+		rows, err := tx.Query(ctx, `SELECT id,attempt,max_attempts,claim_confirmed FROM runs WHERE status='running' AND lease_until<=now()
    ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED`)
 		if err != nil {
 			return err
 		}
 		batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (locked, error) {
 			var r locked
-			err := row.Scan(&r.id, &r.attempt, &r.maxAttempts)
+			err := row.Scan(&r.id, &r.attempt, &r.maxAttempts, &r.confirmed)
 			return r, err
 		})
 		if err != nil {
 			return err
 		}
 		for _, r := range batch {
+			// A reserved lease cannot run user code until its first heartbeat.
+			// Return an undelivered reservation without spending an attempt.
+			if !r.confirmed {
+				_, err = tx.Exec(ctx, `UPDATE runs SET status='queued',worker=NULL,lease=NULL,lease_until=NULL,
+                  claim_confirmed=true,available_at=clock_timestamp() WHERE id=$1`, r.id)
+				if err != nil {
+					return err
+				}
+				if err = event(ctx, tx, r.id, "unconfirmed", "Claim expired before worker confirmation"); err != nil {
+					return err
+				}
+				continue
+			}
 			if err = s.fail(ctx, tx, r, "Worker lease expired", false); err != nil {
 				return err
 			}

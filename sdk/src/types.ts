@@ -41,6 +41,7 @@ export interface Detail extends Run {
 export interface Job extends Detail {
   lease: string;
   leaseMs: number;
+  confirmationRequired?: boolean;
 }
 export interface StepContext {
   /** Checks the lease immediately before dispatch and supplies Idempotency-Key. */

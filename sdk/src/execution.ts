@@ -66,6 +66,17 @@ export async function execute(
         throw new LeaseConflict(err.message);
       throw err;
     });
+  // Confirm delivery before starting the handler or its timeout. A lost
+  // reservation needs no failure report. PostgreSQL fences it on expiry.
+  if (job.confirmationRequired) {
+    try {
+      await send("heartbeat");
+    } catch (err) {
+      controller.abort(err);
+      if (err instanceof LeaseConflict) return;
+      throw err;
+    }
+  }
   let beating = false;
   const beat = setInterval(
     async () => {

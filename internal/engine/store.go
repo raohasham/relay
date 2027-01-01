@@ -185,8 +185,9 @@ type Detail struct {
 }
 type Job struct {
 	Detail
-	Lease   string `json:"lease"`
-	LeaseMs int64  `json:"leaseMs"`
+	Lease                string `json:"lease"`
+	LeaseMs              int64  `json:"leaseMs"`
+	ConfirmationRequired bool   `json:"confirmationRequired,omitempty"`
 }
 
 func event(ctx context.Context, tx pgx.Tx, id, kind, msg string) error {

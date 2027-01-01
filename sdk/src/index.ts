@@ -49,6 +49,7 @@ export class Relay {
     const body = data === undefined ? undefined : JSON.stringify(data);
     const headers = {
       "Content-Type": "application/json",
+      ...(path === "claim" ? { "Relay-Claim-Mode": "confirm" } : {}),
       ...(this.token ? { Authorization: "Bearer " + this.token } : {}),
       ...(options.requestId ? { "Idempotency-Key": options.requestId } : {}),
     };

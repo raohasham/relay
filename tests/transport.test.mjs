@@ -20,7 +20,11 @@ async function disconnect(t, operations) {
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks);
       const headers = new Headers({ "Content-Type": "application/json" });
-      for (const key of ["authorization", "idempotency-key"]) {
+      for (const key of [
+        "authorization",
+        "idempotency-key",
+        "relay-claim-mode",
+      ]) {
         if (req.headers[key]) headers.set(key, req.headers[key]);
       }
       const reply = await fetch(process.env.RELAY_URL + req.url, {
@@ -149,3 +153,56 @@ test("swallowed falsy failures cannot silently skip a step", async (t) => {
     await running;
   }
 });
+
+test(
+  "a lost claim and a lost confirmation do not spend the last attempt",
+  { timeout: 15000 },
+  async (t) => {
+    const { worker, attempts, pending } = await disconnect(t, [
+      "claim",
+      "heartbeat",
+    ]);
+    const name = "dispatch-" + randomUUID();
+    let calls = 0;
+    worker.define(name, async (step) => step.run("charge", () => ++calls));
+    const { id } = await relay.start(name, { maxAttempts: 1 });
+    const stop = new AbortController();
+    const errors = [];
+    const running = worker.work({
+      signal: stop.signal,
+      pollMs: 25,
+      concurrency: 1,
+      onError: (err) => errors.push(err),
+    });
+    try {
+      let run;
+      do {
+        await delay(25);
+        run = await relay.get(id);
+      } while (
+        !["dead", "completed"].includes(run.status) &&
+        !t.signal.aborted
+      );
+      assert.equal(run.status, "completed", run.error);
+      assert.equal(run.attempt, 1);
+      assert.equal(calls, 1);
+      assert.equal(
+        run.events.filter((e) => e.kind === "unconfirmed").length,
+        1,
+      );
+      const claims = attempts.filter(
+        (a) => a.op === "claim" && a.status === 200,
+      );
+      assert.equal(claims.length, 2);
+      assert.notEqual(
+        JSON.parse(claims[0].data).lease,
+        JSON.parse(claims[1].data).lease,
+      );
+      assert.equal(pending.size, 0);
+      assert.equal(errors.length, 1); // The failed poll is surfaced to the operator.
+    } finally {
+      stop.abort();
+      await running;
+    }
+  },
+);

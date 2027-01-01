@@ -130,6 +130,11 @@ func (s Server) routes() http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/claim", s.route(Worker, func(r *http.Request) (any, error) {
 		return decode(r, func(ctx context.Context, w engine.Worker) (any, error) {
+			mode := r.Header.Get("Relay-Claim-Mode")
+			if len(r.Header.Values("Relay-Claim-Mode")) > 1 || (mode != "" && mode != "confirm") {
+				return nil, engine.ErrInvalid
+			}
+			w.Confirm = mode == "confirm"
 			job, err := db.Claim(ctx, w)
 			if job == nil {
 				return nil, err
