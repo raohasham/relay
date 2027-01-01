@@ -23,7 +23,7 @@ import {
   RelayError,
   identifier,
 } from "./types.js";
-import { execute } from "./execution.js";
+import { execute, LeaseConflict } from "./execution.js";
 export class Relay {
   private readonly handlers = new Map<string, Handler>();
   private readonly url: string;
@@ -170,7 +170,7 @@ export class Relay {
         );
         for (const [id, { controller }] of snapshot) {
           if (!valid.has(id))
-            controller.abort(new RelayError(409, "Lease revoked"));
+            controller.abort(new LeaseConflict("Lease revoked"));
         }
       } catch (err) {
         // An inconclusive poll doesn't confer or revoke ownership. Regular
