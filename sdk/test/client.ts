@@ -102,3 +102,49 @@ test("a rejected reservation never enters the handler or reports a failure", asy
     assert.deepEqual(calls, ["runs/parent/heartbeat"]);
   }
 });
+
+test("an abandoned step fails its workflow without crashing the worker", async () => {
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const calls: string[] = [];
+  let dispatched = false;
+  await execute(
+    job,
+    1000,
+    (step) => {
+      void step.run("abandoned", () => {
+        dispatched = true;
+      });
+    },
+    async (path) => {
+      calls.push(path);
+      if (path.endsWith("/begin")) await gate;
+    },
+  );
+  resume();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["runs/parent/begin", "runs/parent/fail"]);
+  assert.equal(dispatched, false);
+});
+
+test("caught validation errors cannot silently complete a workflow", async () => {
+  for (const invalid of ["sleep", "run"]) {
+    const calls: string[] = [];
+    await execute(
+      job,
+      1000,
+      async (step) => {
+        try {
+          if (invalid === "sleep") await step.sleep("1");
+          else await step.run("bad name", () => true);
+        } catch {}
+      },
+      async (path) => {
+        calls.push(path);
+      },
+    );
+    assert.deepEqual(calls, ["runs/parent/fail"]);
+  }
+});

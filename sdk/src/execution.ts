@@ -48,6 +48,7 @@ export async function execute(
       throw err;
     }
   }
+  if (signal.aborted) return;
   let beating = false;
   const beat = setInterval(
     async () => {
@@ -206,16 +207,26 @@ export async function execute(
       busy = false;
     }
   };
+  // Observe every returned promise even if user code forgets to await it.
+  // Return that same rejected promise to awaiters and keep the workflow
+  // failed if the handler swallows a validation error.
+  const observe = <T>(task: Promise<T>): Promise<T> => {
+    void task.catch((reason) => {
+      if (!suspended) failed ??= { reason };
+    });
+    return task;
+  };
+  const sleep = async (value: string | number) => {
+    await advance("sleep", durationMs(value));
+  };
   const step: Step = {
     run: <T>(name: string, body: (ctx: StepContext) => T | Promise<T>) =>
-      advance(name, null, body) as Promise<T>,
+      observe(advance(name, null, body)) as Promise<T>,
     runIsolated: <T>(name: string, moduleURL: URL, input?: unknown) =>
-      advance(name, null, (ctx) =>
-        runIsolated(moduleURL, input, ctx),
+      observe(
+        advance(name, null, (ctx) => runIsolated(moduleURL, input, ctx)),
       ) as Promise<T>,
-    sleep: async (value) => {
-      await advance("sleep", durationMs(value));
-    },
+    sleep: (value) => observe(sleep(value)),
   };
   try {
     const output = await Promise.race([
