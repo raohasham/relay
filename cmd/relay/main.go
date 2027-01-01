@@ -14,6 +14,8 @@ import (
 	"github.com/raohasham/relay/internal/api"
 )
 
+var version = "development"
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
@@ -30,6 +32,10 @@ func env(key, fallback string) string {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println("relay", version)
+		return nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	migrateOnly, autoMigrate, err := migrationMode(os.Args[1:], os.Getenv("RELAY_AUTO_MIGRATE"))

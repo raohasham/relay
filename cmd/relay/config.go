@@ -58,7 +58,7 @@ func migrationMode(args []string, setting string) (migrateOnly, autoMigrate bool
 		return true, true, nil
 	}
 	if len(args) != 0 {
-		return false, false, errors.New("usage: relay [migrate]")
+		return false, false, errors.New("usage: relay [migrate|version]")
 	}
 	switch setting {
 	case "", "true":

@@ -29,6 +29,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: make check
+      - name: Build release archives and test an external TypeScript consumer
+        run: |
+          bash scripts/release.sh "$RUNNER_TEMP/relay-artifacts"
+          bash tests/release.sh "$RUNNER_TEMP/relay-artifacts"
       - run: npx playwright install --with-deps chromium
       - name: Test API, SDK and dashboard together
         run: |
