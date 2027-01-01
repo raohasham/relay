@@ -11,7 +11,7 @@ if (!process.env.RELAY_URL)
 
 // Drop the downstream socket only after the real API has committed and
 // returned success. The caller cannot distinguish this from a failed write.
-async function disconnect(t, operations) {
+async function disconnect(t, operations, holdReply = false) {
   const pending = new Set(operations);
   const attempts = [];
   const proxy = createServer(async (req, res) => {
@@ -36,8 +36,13 @@ async function disconnect(t, operations) {
       const op = req.url.split("/").at(-1);
       if (operations.includes(op))
         attempts.push({ op, status: reply.status, data: data.toString() });
-      if (reply.ok && pending.delete(op)) res.destroy();
-      else res.writeHead(reply.status).end(data);
+      if (reply.ok && pending.delete(op)) {
+        // Holding the socket open lets the lease monitor cancel the send
+        // before a network error can trigger a retry.
+        if (!holdReply) res.destroy();
+        return;
+      }
+      res.writeHead(reply.status).end(data);
     } catch (err) {
       res.destroy(err);
     }
@@ -53,12 +58,23 @@ async function disconnect(t, operations) {
 }
 
 const relay = new Relay();
-for (const op of ["checkpoint", "begin", "sleep", "complete"]) {
+for (const [op, holdReply] of [
+  ["checkpoint", false],
+  ["begin", false],
+  ["sleep", false],
+  ["complete", false],
+  ["sleep", true],
+  ["complete", true],
+]) {
   test(
-    "lost " + op + " reply on the last allowed attempt",
+    (holdReply ? "held " : "lost ") + op + " reply on the last allowed attempt",
     { timeout: 10000 },
     async (t) => {
-      const { worker, pending, attempts } = await disconnect(t, [op]);
+      const { worker, pending, attempts } = await disconnect(
+        t,
+        [op],
+        holdReply,
+      );
       const name = "lost-" + randomUUID();
       let calls = 0;
       worker.define(name, async (step) => {
@@ -98,7 +114,9 @@ for (const op of ["checkpoint", "begin", "sleep", "complete"]) {
       assert.deepEqual(errors, []);
       assert.equal(pending.size, 0);
       const statuses = attempts.map(({ status }) => status);
-      if (op === "begin" || op === "checkpoint") {
+      if (holdReply) {
+        assert.deepEqual(statuses, [204]);
+      } else if (op === "begin" || op === "checkpoint") {
         // The lease stays live. The same write must be acknowledged twice.
         assert.deepEqual(statuses, [204, 204]);
       } else {

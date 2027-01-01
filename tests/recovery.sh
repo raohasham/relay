@@ -55,9 +55,11 @@ SQL
 stack --profile release run -T --rm migrate
 rm "$RELAY_MIGRATE_ENV"
 grant_runtime original
-for sql in 'CREATE TABLE public.forbidden(i int)' 'DELETE FROM relay_migrations' "UPDATE relay_workspace SET name='wrong'" 'DELETE FROM submission_keys' 'UPDATE run_archives SET snapshot=snapshot'; do
+for sql in 'CREATE TABLE public.forbidden(i int)' 'DELETE FROM relay_migrations' "UPDATE relay_workspace SET name='wrong'" \
+  'DELETE FROM submission_keys' 'UPDATE run_archives SET snapshot=snapshot' \
+  'UPDATE run_archives SET history=history' 'UPDATE run_archives SET id=id'; do
   if database psql -X -U relay_runtime -d original -v ON_ERROR_STOP=1 -c "$sql" >"$tmp/denied" 2>&1; then
-    echo 'Runtime had excess privileges' >&2
+    echo "Runtime had excess privileges: $sql" >&2
     exit 1
   fi
   grep -q 'permission denied' "$tmp/denied"
