@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func check(t testing.TB, err error) {
@@ -21,7 +22,7 @@ func check(t testing.TB, err error) {
 }
 
 // Tests never truncate a shared database. Each invocation owns its schema.
-func database(t testing.TB) *Store {
+func emptyDatabase(t testing.TB) *Store {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -44,7 +45,13 @@ func database(t testing.TB) *Store {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	db := New(pool)
+	return New(pool)
+}
+
+func database(t testing.TB) *Store {
+	t.Helper()
+	db := emptyDatabase(t)
+	ctx := t.Context()
 	check(t, db.Migrate(ctx))
 	check(t, db.Migrate(ctx))
 	return db

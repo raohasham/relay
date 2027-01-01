@@ -20,15 +20,16 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	var lag float64
-	var ready, running, expired, schedules, workers, dead int64
+	var ready, running, unconfirmed, expired, schedules, workers, dead int64
 	err := s.Store.Pool.QueryRow(ctx, `
  SELECT count(*),coalesce(extract(epoch from now()-min(available_at)),0)::float8,
  (SELECT count(*) FROM runs WHERE status='running'),
+ (SELECT count(*) FROM runs WHERE status='running' AND NOT claim_confirmed),
  (SELECT count(*) FROM runs WHERE status='running' AND lease_until<=now()),
  (SELECT count(*) FROM schedules WHERE next_at<=now()),
  (SELECT count(*) FROM workers WHERE seen_at>now()-interval '30 seconds'),
  (SELECT count(*) FROM runs WHERE status='dead')
- FROM runs WHERE status IN ('queued','scheduled','sleeping','retrying') AND available_at<=now()`).Scan(&ready, &lag, &running, &expired, &schedules, &workers, &dead)
+ FROM runs WHERE status IN ('queued','scheduled','sleeping','retrying') AND available_at<=now()`).Scan(&ready, &lag, &running, &unconfirmed, &expired, &schedules, &workers, &dead)
 	if err != nil {
 		http.Error(w, "Metrics unavailable", http.StatusServiceUnavailable)
 		return
@@ -40,7 +41,7 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 		value any
 	}{
 		{"ready_runs", ready}, {"oldest_ready_seconds", lag}, {"running_runs", running},
-		{"expired_leases", expired}, {"overdue_schedules", schedules}, {"online_workers", workers},
+		{"unconfirmed_claims", unconfirmed}, {"expired_leases", expired}, {"overdue_schedules", schedules}, {"online_workers", workers},
 		{"dead_runs", dead}, {"pool_acquired_connections", s.Store.Pool.Stat().AcquiredConns()},
 		{"pool_max_connections", s.Store.Pool.Stat().MaxConns()},
 		{"inflight_submissions", len(s.submissions.active)}, {"submission_limit", cap(s.submissions.active)},

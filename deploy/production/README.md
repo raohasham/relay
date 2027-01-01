@@ -51,7 +51,7 @@ curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "https://$RELAY_DOMAIN/r
 
 Withdraw the migration credential from the host when done. Keep Caddy's certificate storage private and persistent across restarts. Its internal readiness probe checks proxy connectivity to Relay. Independently monitor the external HTTPS endpoint for certificate and DNS failures. Use a viewer token for metrics. See [operations](../../OPERATIONS.md) for alerting and capacity planning.
 
-Deploy SDK 0.2 workers after **all** API replicas support migration 004. Use a separate worker token as the worker process's `RELAY_TOKEN`. Submit one low-risk canary with an application idempotency key, confirm its result and history, then increase traffic. On a rollout failure stop new admissions, drain workers, restore the previous compatible API and worker images and retain the additive schema. Do not reverse migrations on a database accepting writes.
+Deploy SDK 0.2 workers after **all** API replicas support migration 005. Confirm your proxies forward the `Relay-Claim-Mode` and `Idempotency-Key` headers. Use a separate worker token as the worker process's `RELAY_TOKEN`. Submit one low-risk canary with an application idempotency key, confirm its result and history, then increase traffic. On a rollout failure stop new admissions, drain workers, allow unconfirmed reservations to expire under the new reaper, restore the previous compatible API and worker images and retain the additive schema. Do not reverse migrations on a database accepting writes.
 
 ## Recover a database
 
