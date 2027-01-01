@@ -48,7 +48,7 @@ Each sweep locks up to 50 eligible rows and moves the snapshot and complete even
 
 ## HTTP interface
 
-Send `Authorization: Bearer <token>` and `Content-Type: application/json` for POSTs. Mutations without arguments take `{}`. Times use RFC 3339. A successful response has status 200 with JSON or 204 without a body. The API uses 400 for invalid arguments, 401 for invalid credentials, 403 for denied permissions, 404 for absent runs or schedules and 409 for lease, sequence or state conflicts. JSON errors include an `error` field.
+Send `Authorization: Bearer <token>` and `Content-Type: application/json` for POSTs. Mutations without arguments take `{}`. Times use RFC 3339. A successful response has status 200 with JSON or 204 without a body. The API uses 400 for invalid arguments, 413 for envelopes over 512 KiB, 415 for unsupported media types, 401 for invalid credentials, 403 for denied permissions, 404 for absent runs or schedules and 409 for lease, sequence or state conflicts. JSON errors include an `error` field.
 
 | Method and path | Purpose |
 | --- | --- |

@@ -3,6 +3,8 @@ package api
 import (
 	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -24,7 +26,7 @@ func TestBoundary(t *testing.T) {
 		{"POST", "/v1/claim", "worker", "{", 400},
 		{"POST", "/v1/runs", "operator", "{} {}", 400},
 		{"POST", "/v1/runs", "operator", "{\"typo\":1}", 400},
-		{"POST", "/v1/runs", "operator", strings.Repeat(" ", 600000) + "{}", 400},
+		{"POST", "/v1/runs", "operator", strings.Repeat(" ", 600000) + "{}", 413},
 	} {
 		r := httptest.NewRequest(tc.method, tc.url, strings.NewReader(tc.body))
 		r.Header.Set("Content-Type", "application/json")
@@ -86,5 +88,62 @@ func TestSubmissionCapacityIsTenantLocalAndReleasedOnError(t *testing.T) {
 	close(body.release)
 	if <-done != 400 || request("one", "/v1/runs", nil).Code != 400 {
 		t.Error("slot leaked after bad request")
+	}
+}
+
+func TestMutationEnvelope(t *testing.T) {
+	h, err := Gateway([]Server{{Tenant: "test", Dev: true}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		media, body string
+		code        int
+	}{
+		{"application/json", "null", 400},
+		{"application/json", "{}" + strings.Repeat(" ", 600000), 413},
+		{"application/json; charset=utf-8", "{", 400},
+		{"Application/JSON; charset=UTF-8", "null", 400},
+		{"application/jsonp", "{}", 415},
+		{"application/json; charset=utf-16", "{}", 415},
+		{"application/json; bogus", "{}", 415},
+	} {
+		r := httptest.NewRequest("POST", "/v1/runs/id/cancel", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", tc.media)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.code {
+			t.Errorf("media=%q got %d, want %d", tc.media, w.Code, tc.code)
+		}
+	}
+}
+
+func TestOnlyPublicDashboardFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"index.html", "relay.svg", "assets/index-Ab_9.js", "assets/font-7.woff2", "assets/index-a.css", "private.txt", "assets/index.js.map"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "external.js")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "assets/link.js")); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Gateway([]Server{{Tenant: "test", Dev: true}}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for url, want := range map[string]int{"/": 200, "/index.html": 200, "/relay.svg": 200, "/assets/index-Ab_9.js": 200, "/assets/font-7.woff2": 200, "/assets/index-a.css": 200, "/assets/": 404, "/private.txt": 404, "/assets/link.js": 404, "/assets/index.js.map": 404} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		if w.Code != want {
+			t.Errorf("%s: got %d, want %d", url, w.Code, want)
+		}
 	}
 }

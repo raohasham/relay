@@ -118,7 +118,11 @@ func Gateway(servers []Server, webDir string) (http.Handler, error) {
 		respond(w, 200, "ready")
 	})
 	if webDir != "" {
-		mux.Handle("/", http.FileServer(http.Dir(webDir)))
+		files := dashboard(webDir)
+		mux.HandleFunc("GET /{$}", files)
+		mux.HandleFunc("GET /index.html", files)
+		mux.HandleFunc("GET /relay.svg", files)
+		mux.HandleFunc("GET /assets/", files)
 	}
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

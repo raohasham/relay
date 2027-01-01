@@ -2,11 +2,11 @@ package api
 
 import (
 	"context"
-
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,16 +18,19 @@ import (
 type endpoint func(*http.Request) (any, error)
 
 func decode[T any](r *http.Request, fn func(context.Context, T) (any, error)) (any, error) {
-	var v T
+	var v *T
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
-		return nil, engine.ErrInvalid
+	err := dec.Decode(&v)
+	if err == nil && v != nil {
+		if err = dec.Decode(&struct{}{}); err == io.EOF {
+			return fn(r.Context(), *v)
+		}
 	}
-	if dec.Decode(&struct{}{}) != io.EOF {
-		return nil, engine.ErrInvalid
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return nil, tooLarge
 	}
-	return fn(r.Context(), v)
+	return nil, engine.ErrInvalid
 }
 func respond(w http.ResponseWriter, code int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -43,9 +46,13 @@ func (s Server) route(permission Role, fn endpoint) http.HandlerFunc {
 			respond(w, 403, map[string]string{"error": "Insufficient permissions"})
 			return
 		}
-		if r.Method == "POST" && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			respond(w, 415, map[string]string{"error": "Expected application/json"})
-			return
+		if r.Method == "POST" {
+			media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			charset := params["charset"]
+			if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 || (charset != "" && !strings.EqualFold(charset, "utf-8")) {
+				respond(w, 415, map[string]string{"error": "Expected application/json"})
+				return
+			}
 		}
 		if permission == Producer {
 			if !s.submissions.enter(w) {
@@ -66,7 +73,10 @@ func (s Server) route(permission Role, fn endpoint) http.HandlerFunc {
 			return
 		}
 		code, msg := 500, "Internal server error"
+		_, oversized := errors.AsType[*http.MaxBytesError](err)
 		switch {
+		case oversized:
+			code, msg = 413, "Request body exceeds 512 KiB"
 		case errors.Is(err, engine.ErrInvalid):
 			code, msg = 400, err.Error()
 		case engine.IsInputError(err):
