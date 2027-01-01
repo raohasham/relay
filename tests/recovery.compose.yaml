@@ -1,0 +1,17 @@
+# Overlay used only by tests/recovery.sh. No database port is published.
+services:
+  edge:
+    volumes:
+      - ${DR_CADDYFILE:?}:/etc/caddy/Caddyfile:ro
+  dr-db:
+    image: postgres:17-alpine
+    networks: [backend]
+    environment:
+      POSTGRES_PASSWORD: ${DR_ADMIN_PASSWORD:?}
+      OWNER_PASSWORD: ${DR_OWNER_PASSWORD:?}
+      RUNTIME_PASSWORD: ${DR_RUNTIME_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 1s
+      timeout: 3s
+      retries: 25

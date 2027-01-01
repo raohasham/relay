@@ -2,11 +2,13 @@
 
 Relay runs durable, sequential TypeScript workflows on Go and PostgreSQL. Workers execute your code. The API persists inputs, leases, checkpoints, timers, retries and results. The React console shows recent activity, individual step timelines and execution history.
 
-[Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+[Production deployment](deploy/production/README.md) · [Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
 
 Relay supports database-per-tenant isolation, four access roles, scheduled archival and optional payload expiry. Workers can guard HTTP effects and terminate isolated steps on cancellation. All external effects still require downstream idempotency.
 
-## Run with Docker Compose
+For a production deployment, use the [HTTPS profile](deploy/production/README.md) with an external PostgreSQL service, separate runtime and migration roles, and your own worker processes. The [recovery drill](tests/recovery.sh) tests the profile in an isolated environment.
+
+## Run locally with Docker Compose
 
 Use Docker with Compose v2. In a fresh checkout, generate three separate random values. The example uses hex so the database password is safe in a connection URL. Keep the resulting file private.
 
@@ -47,7 +49,7 @@ process.once("SIGTERM", () => stop.abort())
 await workflow.work({ concurrency: 8, signal: stop.signal })
 ```
 
-Use a separate producer with the operator credential.
+Use a separate producer with the producer credential. Use a viewer credential to inspect results.
 
 ```ts
 import { Relay } from "@relay/workflow"
@@ -56,7 +58,8 @@ const client = new Relay()
 const { id } = await client.start("process-order-v1", {
   input: { orderId: "A-123" }, key: "invoice:A-123", maxAttempts: 5
 })
-console.log(await client.get(id))
+const viewer = new Relay({ token: process.env.RELAY_VIEWER_TOKEN })
+console.log(await viewer.get(id))
 ```
 
 Use `run(name, handler, options)` for registration plus enqueue in one process. Call `work()` to start polling. Only register a given name once per worker process. Use `start()` for subsequent submissions. See [SDK usage](sdk/README.md) for scheduling, cancellation and replay rules.
@@ -66,6 +69,7 @@ Use `run(name, handler, options)` for registration plus enqueue in one process. 
 | Situation | Relay behavior |
 | --- | --- |
 | Submission is retried | An optional globally unique request key deduplicates the same serialized request. A changed request with the same key returns HTTP 409. |
+| A step acknowledgement is lost | SDK 0.2 retries the same write. The API recognizes an identical begin or checkpoint from the current lease and preserves a single audit event. Upgrade all API replicas before workers. |
 | Two workers request a job | A PostgreSQL transaction uses `FOR UPDATE SKIP LOCKED` and issues a new lease. The SDK limits in-flight claims to the worker's configured concurrency. |
 | Worker dies mid-step | The reaper handles expired leases. The next worker replays saved results and retries the unfinished operation with the same step key. Expired or superseded leases cannot modify state. |
 | Workflow sleeps | Committing a sleep persists its wake time and releases the worker. A subsequent claim marks the sleep complete without consuming a retry. |

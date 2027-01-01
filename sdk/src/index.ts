@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { retryDelay } from "./transport.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 export { RelayError, NonRetryableError, durationMs } from "./types.js";
@@ -41,22 +42,59 @@ export class Relay {
     path: string,
     data?: unknown,
     timeout = 10000,
+    options: { retry?: boolean; signal?: AbortSignal; requestId?: string } = {},
   ): Promise<T> {
-    const res = await fetch(this.url + "/v1/" + path, {
-      method: data === undefined ? "GET" : "POST",
-      body: data === undefined ? undefined : JSON.stringify(data),
-      signal: AbortSignal.timeout(timeout),
-      headers: {
-        "Content-Type": "application/json",
-        ...(this.token ? { Authorization: "Bearer " + this.token } : {}),
-      },
-    });
-    if (!res.ok)
-      throw new RelayError(
-        res.status,
-        (await res.json().catch(() => null))?.error ?? res.statusText,
-      );
-    return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+    // Freeze the wire representation before the first send. Retrying a
+    // mutated input (or calling toJSON twice) could change its identity.
+    const body = data === undefined ? undefined : JSON.stringify(data);
+    const headers = {
+      "Content-Type": "application/json",
+      ...(this.token ? { Authorization: "Bearer " + this.token } : {}),
+      ...(options.requestId ? { "Idempotency-Key": options.requestId } : {}),
+    };
+    for (let attempt = 0; ; attempt++) {
+      const timer = AbortSignal.timeout(timeout);
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, timer])
+        : timer;
+      signal.throwIfAborted();
+      let retryAfterMs: number | undefined;
+      try {
+        const res = await fetch(this.url + "/v1/" + path, {
+          method: body === undefined ? "GET" : "POST",
+          body,
+          headers,
+          signal,
+          redirect: "error",
+        });
+        if (res.status === 429 && path === "runs") {
+          const seconds = res.headers.get("Retry-After");
+          if (seconds && /^[0-5]$/.test(seconds))
+            retryAfterMs = Number(seconds) * 1000;
+        }
+        if (!res.ok)
+          throw new RelayError(
+            res.status,
+            (await res.json().catch(() => null))?.error ?? res.statusText,
+          );
+        return res.status === 204
+          ? (undefined as T)
+          : ((await res.json()) as T);
+      } catch (err) {
+        options.signal?.throwIfAborted();
+        if (
+          !options.retry ||
+          attempt >= 2 ||
+          (err instanceof RelayError &&
+            retryAfterMs === undefined &&
+            ![408, 500, 502, 503, 504].includes(err.status))
+        )
+          throw err;
+        await delay(retryDelay(attempt, retryAfterMs), undefined, {
+          signal: options.signal,
+        });
+      }
+    }
   }
 
   define<I = unknown>(name: string, fn: Handler<I>): this {
@@ -75,7 +113,10 @@ export class Relay {
     return this.start(name, options);
   }
   start<I = unknown>(workflow: string, options: Options<I> = {}) {
-    return this.request<{ id: string }>("runs", { workflow, ...options });
+    const payload = { workflow, ...options };
+    return this.request<{ id: string }>("runs", payload, 10000, {
+      retry: typeof payload.key === "string" && payload.key.length > 0,
+    });
   }
   get(id: string) {
     return this.request<Detail>("runs/" + encodeURIComponent(id));
@@ -197,7 +238,22 @@ export class Relay {
               job,
               timeoutMs,
               this.handlers.get(job.workflow)!,
-              (path, data, timeout) => this.request<void>(path, data, timeout),
+              (path, data, timeout) => {
+                // Leave room for three heartbeats before expiry. A failure
+                // report must still be sent after handler cancellation.
+                if (path.endsWith("/heartbeat"))
+                  timeout = Math.min(timeout, Math.floor(job.leaseMs / 6));
+                return this.request<void>(path, data, timeout, {
+                  retry: true,
+                  signal: path.endsWith("/fail")
+                    ? undefined
+                    : controller.signal,
+                  requestId:
+                    path.endsWith("/begin") || path.endsWith("/checkpoint")
+                      ? randomUUID()
+                      : undefined,
+                });
+              },
               controller,
             )
               .catch(onError)

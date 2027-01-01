@@ -47,6 +47,12 @@ func (s Server) route(permission Role, fn endpoint) http.HandlerFunc {
 			respond(w, 415, map[string]string{"error": "Expected application/json"})
 			return
 		}
+		if permission == Producer {
+			if !s.submissions.enter(w) {
+				return
+			}
+			defer func() { <-s.submissions.active }()
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
@@ -89,6 +95,10 @@ func number(s string, fallback int) int {
 }
 
 func (s Server) routes() http.Handler {
+	if s.SubmissionLimit == 0 {
+		s.SubmissionLimit = 128
+	}
+	s.submissions = &submissions{active: make(chan struct{}, s.SubmissionLimit)}
 	mux := http.NewServeMux()
 	db := s.Store
 	mux.HandleFunc("GET /v1/info", s.route(Viewer, func(r *http.Request) (any, error) {
@@ -134,6 +144,12 @@ func (s Server) routes() http.Handler {
 		}
 		mux.HandleFunc("POST /v1/runs/{id}/"+action, s.route(permission, func(r *http.Request) (any, error) {
 			return decode(r, func(ctx context.Context, a engine.Action) (any, error) {
+				if action == "begin" || action == "checkpoint" {
+					if len(r.Header.Values("Idempotency-Key")) > 1 {
+						return nil, engine.ErrInvalid
+					}
+					a.RequestID = r.Header.Get("Idempotency-Key")
+				}
 				return nil, db.Apply(ctx, r.PathValue("id"), action, a)
 			})
 		}))
