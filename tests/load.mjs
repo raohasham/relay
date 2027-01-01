@@ -77,7 +77,11 @@ if (process.send) {
           records.set(id, seq);
           latencies.push(performance.now() - tic);
         })
-        .catch((e) => errors.push(String(e)))
+        .catch((e) =>
+          errors.push(
+            `submission ${seq} (${e.status ?? "transport"}): ${e.message}`,
+          ),
+        )
         .finally(() => inflight.delete(p));
       inflight.add(p);
       if (seq > 0 && seq % (rate * 30) === 0)
@@ -102,10 +106,18 @@ if (process.send) {
       if (!r.ok) throw Error("List failed " + r.status);
       return r.json();
     };
+    // Drain work accepted by the API even when other submissions failed.
+    // Preserve the original error instead of masking it with an unrelated
+    // "queued" assertion when inspecting the first page.
+    if (errors.length)
+      console.error({
+        accepted: records.size,
+        offered: total,
+        errors: errors.slice(0, 10),
+      });
     while (
-      effects.size < 2 * total &&
-      performance.now() - start < (duration + 180) * 1000 &&
-      !errors.length
+      effects.size < 2 * records.size &&
+      performance.now() - start < (duration + 180) * 1000
     )
       await delay(250);
     await delay(1000);
@@ -147,10 +159,10 @@ if (process.send) {
         maxRunMs: Math.max(...elapsed),
       }),
     );
+    assert.deepEqual(errors, []);
     assert.equal(completed, total);
     assert.equal(effects.size, total * 2);
     assert.equal(records.size, 0);
-    assert.deepEqual(errors, []);
   } finally {
     await Promise.all(
       workers

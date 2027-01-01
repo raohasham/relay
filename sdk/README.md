@@ -36,7 +36,7 @@ This combined example needs the operator token. In production, register with `de
 - Preserve step order, names, sleep durations and branching behavior for existing runs. Register a versioned workflow name for incompatible changes. Relay rejects a changed recorded step or a shortened history.
 - An awaited sleep accepts integer milliseconds or a positive value with `ms`, `s`, `m`, `h` or `d` units. The maximum is 365 days. Sleep suspends execution internally. Keep cleanup code free of business effects and allow step failures to propagate.
 - Step callbacks receive `{runId, attempt, signal, idempotencyKey}`. The key is the run UUID and zero-based step position, separated by a colon. Use it to deduplicate side effects. Pass the abort signal to I/O and avoid blocking the event loop so the SDK can renew leases.
-- Use JSON primitives, arrays and plain objects for outputs. A void result is stored as null. Throw `NonRetryableError` for permanent failures. Retry ordinary errors inside a step only if the operation is safe to repeat.
+- Use JSON primitives, arrays and plain objects for both inputs and outputs. Keep each value within 256 KiB. Convert dates to strings inside payloads. Invalid dates for `runAt`, nonfinite numbers, nested undefined values and empty submission keys are rejected locally. A void result is stored as null. Throw `NonRetryableError` for permanent failures. Retry ordinary errors inside a step only if the operation is safe to repeat.
 - Worker tokens permit claiming and executing workflows. Operator tokens also permit submissions and console access. `RelayError.status` exposes HTTP failures.
 
 ## Cancellation and external effects
@@ -55,3 +55,9 @@ await step.run("notify", async ctx => {
 ```
 
 For CPU-heavy or non-cooperative code use `await step.runIsolated("compute", new URL("./compute.mjs", import.meta.url), input)`. Export a default function accepting the input and `{runId,attempt,idempotencyKey}`. It executes in a disposable Node worker thread with an empty environment. Relay terminates it on timeout or detected lease loss. Use only trusted modules. Threads share the host's filesystem permissions and cannot undo a request already accepted by a third party. Ordinary in-process steps should honor `ctx.signal`. Active leases are checked in batches every 500 ms, independently of renewals. Detection can take longer during network outages.
+
+## Network interruptions
+
+Upgrade every API replica through migration 005 before deploying SDK 0.2 workers. Forward the `Relay-Claim-Mode` request header. A new worker confirms each reservation before starting the handler. Lost reservations expire without consuming attempts. Once confirmed, a crash can consume an attempt. The SDK makes up to three attempts for keyed submissions and leased writes after transport failures or HTTP 408, 500, 502, 503 and 504. Keyed submissions also retry HTTP 429 with an integer Retry-After of zero through five seconds. The SDK waits at least that long, then adds up to one second of random delay for the first retry and two seconds for the second. Exhaustion returns the error to the producer. The client reuses the serialized body and the step request identity. A replayed step write requires the original live lease. Repeated release commands are fenced once the lease is gone. These HTTP retries do not increment a workflow's attempt count.
+
+Supply a stable application key to `start` and retain it across producer restarts. An unkeyed submission, a schedule creation and a claim are never automatically retransmitted. If a keyed submission remains ambiguous, repeat the same submission with the original key. Always deduplicate external effects at the receiving service.

@@ -249,3 +249,25 @@ test("guarded HTTP rechecks lease, sets a stable key and aborts in-flight I/O", 
   assert.equal(closed, true);
   assert.equal((await client.get(id)).status, "canceled");
 });
+
+test("a conflicting child submission fails the parent with its actual cause", async (t) => {
+  const name = "parent-" + randomUUID();
+  const key = randomUUID();
+  const child = await relay.start("child-" + name, { key, input: 1 });
+  t.after(() => relay.cancel(child.id));
+  const worker = new Relay().define(name, (step) =>
+    step.run("submit-child", () =>
+      relay.start("child-" + name, { key, input: 2 }),
+    ),
+  );
+  work(t, worker);
+  const { id } = await relay.start(name, { maxAttempts: 1 });
+  const parent = await until(id, "dead");
+  assert.match(parent.error, /idempotency key reused/);
+  assert.equal(parent.steps[0].status, "failed");
+  assert.equal(
+    parent.events.some((event) => event.message.includes("lease expired")),
+    false,
+  );
+  assert.equal((await relay.get(child.id)).input, 1);
+});

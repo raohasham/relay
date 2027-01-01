@@ -53,7 +53,24 @@ func retention(archive, purge string) (engine.Retention, error) {
 	return p, nil
 }
 
-func settings() ([]config, error) {
+func migrationMode(args []string, setting string) (migrateOnly, autoMigrate bool, err error) {
+	if len(args) == 1 && args[0] == "migrate" {
+		return true, true, nil
+	}
+	if len(args) != 0 {
+		return false, false, errors.New("usage: relay [migrate|version]")
+	}
+	switch setting {
+	case "", "true":
+		return false, true, nil
+	case "false":
+		return false, false, nil
+	default:
+		return false, false, errors.New("RELAY_AUTO_MIGRATE must be true or false")
+	}
+}
+
+func settings(migrateOnly bool) ([]config, error) {
 	path := os.Getenv("RELAY_TENANTS_FILE")
 	dev := os.Getenv("RELAY_DEV") == "true"
 	if path == "" {
@@ -61,7 +78,7 @@ func settings() ([]config, error) {
 		if c.dsn == "" {
 			return nil, errors.New("DATABASE_URL required")
 		}
-		if !dev && os.Getenv("RELAY_TOKEN") == "" {
+		if !migrateOnly && !dev && os.Getenv("RELAY_TOKEN") == "" {
 			return nil, errors.New("RELAY_TOKEN required")
 		}
 		for _, role := range []struct {
@@ -94,7 +111,12 @@ func settings() ([]config, error) {
 		return nil, errors.New("invalid tenant configuration")
 	}
 	var out []config
+	seen := make(map[string]bool)
 	for _, item := range records {
+		if !engine.Name.MatchString(item.Name) || seen[item.Name] {
+			return nil, errors.New("invalid or repeated workspace")
+		}
+		seen[item.Name] = true
 		c := config{server: api.Server{Tenant: item.Name}, dsn: os.Getenv(item.DatabaseEnv)}
 		if c.dsn == "" {
 			return nil, fmt.Errorf("missing database URL for %q", item.Name)
@@ -113,7 +135,7 @@ func settings() ([]config, error) {
 
 // Require a writable primary and bind every new runtime connection to the
 // expected tenant, including when pgx selects a different host after failover.
-func connect(ctx context.Context, c config) (*engine.Store, error) {
+func connect(ctx context.Context, c config, autoMigrate bool) (*engine.Store, error) {
 	cfg, err := pgxpool.ParseConfig(c.dsn)
 	if err != nil {
 		return nil, errors.New("invalid database configuration")
@@ -122,23 +144,18 @@ func connect(ctx context.Context, c config) (*engine.Store, error) {
 	if cfg.ConnConfig.ConnectTimeout == 0 {
 		cfg.ConnConfig.ConnectTimeout = 3 * time.Second
 	}
-	bootstrap, err := pgxpool.NewWithConfig(ctx, cfg.Copy())
-	if err != nil {
-		return nil, err
-	}
-	defer bootstrap.Close()
-	if err = engine.New(bootstrap).MigrateFor(ctx, c.server.Tenant); err != nil {
-		return nil, err
+	if autoMigrate {
+		bootstrap, err := pgxpool.NewWithConfig(ctx, cfg.Copy())
+		if err != nil {
+			return nil, err
+		}
+		defer bootstrap.Close()
+		if err = engine.New(bootstrap).MigrateFor(ctx, c.server.Tenant); err != nil {
+			return nil, err
+		}
 	}
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		var name string
-		if err := conn.QueryRow(ctx, "SELECT name FROM relay_workspace").Scan(&name); err != nil {
-			return err
-		}
-		if c.server.Tenant != name {
-			return errors.New("workspace mismatch on database connection")
-		}
-		return nil
+		return engine.VerifyWorkspace(ctx, conn, c.server.Tenant)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

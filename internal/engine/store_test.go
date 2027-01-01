@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func check(t testing.TB, err error) {
@@ -21,7 +22,7 @@ func check(t testing.TB, err error) {
 }
 
 // Tests never truncate a shared database. Each invocation owns its schema.
-func database(t testing.TB) *Store {
+func emptyDatabase(t testing.TB) *Store {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -44,7 +45,13 @@ func database(t testing.TB) *Store {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	db := New(pool)
+	return New(pool)
+}
+
+func database(t testing.TB) *Store {
+	t.Helper()
+	db := emptyDatabase(t)
+	ctx := t.Context()
 	check(t, db.Migrate(ctx))
 	check(t, db.Migrate(ctx))
 	return db
@@ -258,4 +265,124 @@ func BenchmarkLifecycle(b *testing.B) {
 		b.Fatalf("expected %d runs, queued %d, completed %d", b.N, total, done)
 	}
 	b.ReportMetric(float64(done)/b.Elapsed().Seconds(), "runs/s")
+}
+
+func TestStepReceiptRequiresSameOperationAndLiveLease(t *testing.T) {
+	s, ctx := database(t), t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order"})
+	check(t, err)
+	job, err := s.Claim(ctx, worker)
+	check(t, err)
+	a := Action{Name: "charge", Lease: job.Lease, RequestID: "start-id"}
+	conflict := func(action string, body Action) {
+		t.Helper()
+		if err := s.Apply(ctx, id, action, body); !errors.Is(err, ErrConflict) {
+			t.Fatalf("expected %s conflict, got %v", action, err)
+		}
+	}
+	check(t, s.Apply(ctx, id, "begin", a))
+	check(t, s.Apply(ctx, id, "heartbeat", Action{Lease: job.Lease}))
+	check(t, s.Apply(ctx, id, "begin", a))
+	changed := a
+	changed.Name = "email"
+	conflict("begin", changed)
+	changed = a
+	changed.RequestID = "other-id"
+	conflict("begin", changed)
+	b := Action{Name: "charge", Lease: job.Lease, RequestID: "write-id", Output: json.RawMessage("42")}
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			if err := s.Apply(ctx, id, "checkpoint", b); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	group.Wait()
+	conflict("begin", a)
+	changed = b
+	changed.Output = json.RawMessage("43")
+	conflict("checkpoint", changed)
+	changed = b
+	changed.Lease = "stale"
+	conflict("checkpoint", changed)
+	changed = b
+	changed.RequestID = ""
+	conflict("checkpoint", changed)
+	d, err := s.Get(ctx, id)
+	check(t, err)
+	if len(d.Events) != 4 || len(d.Steps) != 1 || string(d.Steps[0].Output) != "42" {
+		t.Fatalf("unexpected history %+v", d)
+	}
+	_, err = s.Pool.Exec(ctx, "UPDATE runs SET lease_until=now()-interval '1s'")
+	check(t, err)
+	conflict("checkpoint", b)
+}
+
+func TestUnconfirmedDeliveryAndFencing(t *testing.T) {
+	s := database(t)
+	ctx := t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order", MaxAttempts: 1})
+	check(t, err)
+	w := worker
+	w.Confirm = true
+	claim := func() *Job {
+		t.Helper()
+		job, err := s.Claim(ctx, w)
+		check(t, err)
+		if job == nil || job.ID != id || job.Attempt != 1 || !job.ConfirmationRequired {
+			t.Fatalf("unexpected reservation %+v", job)
+		}
+		return job
+	}
+	expire := func() {
+		t.Helper()
+		_, err = s.Pool.Exec(ctx, "UPDATE runs SET lease_until=now()-interval '1 second' WHERE id=$1", id)
+		check(t, err)
+		check(t, s.Reap(ctx))
+		check(t, s.Reap(ctx))
+	}
+	first := claim()
+	a := Action{Lease: first.Lease, Name: "charge", Duration: 1, Error: "undelivered"}
+	for _, op := range []string{"begin", "checkpoint", "sleep", "fail", "complete"} {
+		if err := s.Apply(ctx, id, op, a); !errors.Is(err, ErrConflict) {
+			t.Fatalf("%s on pending reservation: %v", op, err)
+		}
+	}
+	expire()
+	second := claim()
+	if err := s.Apply(ctx, id, "heartbeat", a); !errors.Is(err, ErrConflict) {
+		t.Fatalf("old confirmation accepted: %v", err)
+	}
+	a.Lease = second.Lease
+	check(t, s.Apply(ctx, id, "heartbeat", a))
+	check(t, s.Apply(ctx, id, "heartbeat", a))
+	check(t, s.Apply(ctx, id, "begin", a))
+	expire()
+	d, err := s.Get(ctx, id)
+	check(t, err)
+	if d.Status != "dead" || d.Attempt != 1 || len(d.Steps) != 1 || d.Steps[0].Status != "failed" {
+		t.Fatalf("confirmed worker death should spend the attempt: %+v", d)
+	}
+}
+
+func TestCancelUnconfirmedDelivery(t *testing.T) {
+	s := database(t)
+	ctx := t.Context()
+	id, err := s.Enqueue(ctx, Request{Workflow: "order"})
+	check(t, err)
+	w := worker
+	w.Confirm = true
+	job, err := s.Claim(ctx, w)
+	check(t, err)
+	check(t, s.Apply(ctx, id, "cancel", Action{}))
+	if err := s.Apply(ctx, id, "heartbeat", Action{Lease: job.Lease}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("canceled reservation revived: %v", err)
+	}
+	check(t, s.Reap(ctx))
+	other, err := s.Claim(ctx, w)
+	check(t, err)
+	if other != nil {
+		t.Fatal("canceled job redelivered")
+	}
 }

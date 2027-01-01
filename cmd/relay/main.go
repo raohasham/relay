@@ -2,17 +2,19 @@ package main
 
 import (
 	"context"
-
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/raohasham/relay/internal/api"
 )
+
+var version = "development"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -30,9 +32,17 @@ func env(key, fallback string) string {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println("relay", version)
+		return nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	configs, err := settings()
+	migrateOnly, autoMigrate, err := migrationMode(os.Args[1:], os.Getenv("RELAY_AUTO_MIGRATE"))
+	if err != nil {
+		return err
+	}
+	configs, err := settings(migrateOnly)
 	if err != nil {
 		return err
 	}
@@ -40,19 +50,26 @@ func run() error {
 	if err != nil || lease < 2*time.Second || lease > 5*time.Minute {
 		return fmt.Errorf("RELAY_LEASE must be between 2s and 5m")
 	}
+	limit, err := strconv.Atoi(env("RELAY_MAX_INFLIGHT_SUBMISSIONS", "128"))
+	if err != nil || limit < 1 || limit > 4096 {
+		return fmt.Errorf("RELAY_MAX_INFLIGHT_SUBMISSIONS must be between 1 and 4096")
+	}
 	servers := make([]api.Server, len(configs))
 	for i, c := range configs {
 		servers[i] = c.server
+		servers[i].SubmissionLimit = limit
 	}
-	if _, err = api.Gateway(servers, ""); err != nil {
-		return err
+	if !migrateOnly {
+		if _, err = api.Gateway(servers, ""); err != nil {
+			return err
+		}
 	}
-	if servers[0].Dev {
+	if servers[0].Dev && !migrateOnly {
 		slog.Warn("development mode: unauthenticated API")
 	}
 	for i, c := range configs {
 		startup, cancel := context.WithTimeout(ctx, 30*time.Second)
-		store, err := connect(startup, c)
+		store, err := connect(startup, c, autoMigrate)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("workspace %s: %w", c.server.Tenant, err)
@@ -62,7 +79,7 @@ func run() error {
 		servers[i].Store = store
 		configs[i].server.Store = store
 	}
-	if len(os.Args) == 2 && os.Args[1] == "migrate" {
+	if migrateOnly {
 		return nil
 	}
 	handler, err := api.Gateway(servers, env("RELAY_WEB_DIR", "web/dist"))

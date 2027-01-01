@@ -85,7 +85,9 @@ try {
   const metrics = await fetch(url + "/metrics", {
     headers: { Authorization: "Bearer " + token },
   });
-  assert.match(await metrics.text(), /relay_online_workers \d+/);
+  const text = await metrics.text();
+  assert.match(text, /relay_online_workers \d+/);
+  assert.match(text, /relay_unconfirmed_claims 0\n/);
   await assert.rejects(worker.cancel(id), (e) => e.status === 403);
   console.log("API process restart, metrics and worker authorization passed");
 } finally {

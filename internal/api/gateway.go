@@ -25,10 +25,12 @@ type Credential struct {
 	Role   Role
 }
 type Server struct {
-	Store       *engine.Store
-	Tenant      string
-	Credentials []Credential
-	Dev         bool
+	Store           *engine.Store
+	Tenant          string
+	Credentials     []Credential
+	Dev             bool
+	SubmissionLimit int
+	submissions     *submissions
 }
 
 type roleKey struct{}
@@ -52,6 +54,9 @@ func Gateway(servers []Server, webDir string) (http.Handler, error) {
 	for _, s := range servers {
 		if names[s.Tenant] || !engine.Name.MatchString(s.Tenant) {
 			return nil, errors.New("invalid or repeated workspace")
+		}
+		if s.SubmissionLimit < 0 || s.SubmissionLimit > 4096 {
+			return nil, errors.New("submission limit must be between 1 and 4096")
 		}
 		names[s.Tenant] = true
 		handler := s.routes()
@@ -113,7 +118,11 @@ func Gateway(servers []Server, webDir string) (http.Handler, error) {
 		respond(w, 200, "ready")
 	})
 	if webDir != "" {
-		mux.Handle("/", http.FileServer(http.Dir(webDir)))
+		files := dashboard(webDir)
+		mux.HandleFunc("GET /{$}", files)
+		mux.HandleFunc("GET /index.html", files)
+		mux.HandleFunc("GET /relay.svg", files)
+		mux.HandleFunc("GET /assets/", files)
 	}
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

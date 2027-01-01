@@ -2,11 +2,15 @@
 
 Relay runs durable, sequential TypeScript workflows on Go and PostgreSQL. Workers execute your code. The API persists inputs, leases, checkpoints, timers, retries and results. The React console shows recent activity, individual step timelines and execution history.
 
-[Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+[Install the beta](INSTALL.md) · [Production deployment](deploy/production/README.md) · [Operations and access roles](OPERATIONS.md) · [Verification results](VERIFICATION.md) · [PostgreSQL failover drill](deploy/ha/README.md) · [SDK reference](sdk/README.md)
+
+**0.2.0-beta.1** is available under the [MIT license](LICENSE). Build the SDK and Linux server from Git with the [release instructions](INSTALL.md#build-from-a-git-checkout).
 
 Relay supports database-per-tenant isolation, four access roles, scheduled archival and optional payload expiry. Workers can guard HTTP effects and terminate isolated steps on cancellation. All external effects still require downstream idempotency.
 
-## Run with Docker Compose
+For a production deployment, use the [HTTPS profile](deploy/production/README.md) with an external PostgreSQL service, separate runtime and migration roles, and your own worker processes. The [recovery drill](tests/recovery.sh) tests the profile in an isolated environment.
+
+## Run locally with Docker Compose
 
 Use Docker with Compose v2. In a fresh checkout, generate three separate random values. The example uses hex so the database password is safe in a connection URL. Keep the resulting file private.
 
@@ -47,7 +51,7 @@ process.once("SIGTERM", () => stop.abort())
 await workflow.work({ concurrency: 8, signal: stop.signal })
 ```
 
-Use a separate producer with the operator credential.
+Use a separate producer with the producer credential. Use a viewer credential to inspect results.
 
 ```ts
 import { Relay } from "@relay/workflow"
@@ -56,7 +60,8 @@ const client = new Relay()
 const { id } = await client.start("process-order-v1", {
   input: { orderId: "A-123" }, key: "invoice:A-123", maxAttempts: 5
 })
-console.log(await client.get(id))
+const viewer = new Relay({ token: process.env.RELAY_VIEWER_TOKEN })
+console.log(await viewer.get(id))
 ```
 
 Use `run(name, handler, options)` for registration plus enqueue in one process. Call `work()` to start polling. Only register a given name once per worker process. Use `start()` for subsequent submissions. See [SDK usage](sdk/README.md) for scheduling, cancellation and replay rules.
@@ -66,6 +71,8 @@ Use `run(name, handler, options)` for registration plus enqueue in one process. 
 | Situation | Relay behavior |
 | --- | --- |
 | Submission is retried | An optional globally unique request key deduplicates the same serialized request. A changed request with the same key returns HTTP 409. |
+| A claim response is lost | The SDK confirms delivery with a heartbeat before running the handler. An unconfirmed claim is requeued on expiry with the same attempt number. |
+| A step acknowledgement is lost | SDK 0.2 retries the same write. The API recognizes an identical begin or checkpoint from the current lease and preserves a single audit event. Upgrade all API replicas before workers. |
 | Two workers request a job | A PostgreSQL transaction uses `FOR UPDATE SKIP LOCKED` and issues a new lease. The SDK limits in-flight claims to the worker's configured concurrency. |
 | Worker dies mid-step | The reaper handles expired leases. The next worker replays saved results and retries the unfinished operation with the same step key. Expired or superseded leases cannot modify state. |
 | Workflow sleeps | Committing a sleep persists its wake time and releases the worker. A subsequent claim marks the sleep complete without consuming a retry. |
@@ -101,6 +108,12 @@ The sandbox starts three sample worker loops and submits up to 720 example jobs.
 
 ## Verification
 
+Run `make verify` from a Git checkout on Linux x86-64 to check a change locally. Install the [build tools](INSTALL.md#build-from-a-git-checkout) and Docker with Compose v2 first. Set `CHROMIUM_PATH` to an installed Chromium binary or let Playwright download one. Leave loopback ports 3100, 3141 and 3148 free.
+
+The command installs dependencies, starts disposable PostgreSQL 17 databases, runs `make check`, tests the release packages, exercises the API and dashboard, and verifies HTTPS backup and restore. It cleans up the test services on exit. The packaging step uses committed `HEAD`, so commit changes before checking the release archives.
+
+### Run individual checks
+
 Use an isolated test database with a role allowed to create temporary test databases for the tenant suite. The PostgreSQL unit and integration suite creates and removes its own schemas. The restart and HTTP suites write test runs into the configured database.
 
 ```sh
@@ -126,4 +139,4 @@ npm run e2e && npm run browser
 kill "$pid"
 ```
 
-Set `CHROMIUM_PATH` to use a local Chromium binary. The same checks are configured in [CI](.github/workflows/ci.yml). See [operations](OPERATIONS.md) for configuration, API routes, monitoring and rollout guidance.
+See [operations](OPERATIONS.md) for configuration, API routes, monitoring and rollout guidance.
