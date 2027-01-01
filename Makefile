@@ -1,4 +1,4 @@
-.PHONY: build check test bench
+.PHONY: build check test bench verify
 build:
 	npm run build
 	go build -trimpath -o bin/relay ./cmd/relay
@@ -16,3 +16,6 @@ check: build test
 bench:
 	@test -n "$$TEST_DATABASE_URL"
 	go test -run '^$$' -bench=. -benchtime=5s -benchmem ./internal/engine
+
+verify:
+	bash tests/verify.sh

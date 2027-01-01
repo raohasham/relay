@@ -108,6 +108,12 @@ The sandbox starts three sample worker loops and submits up to 720 example jobs.
 
 ## Verification
 
+Run `make verify` from a Git checkout on Linux x86-64 to check a change locally. Install the [build tools](INSTALL.md#build-from-a-git-checkout) and Docker with Compose v2 first. Set `CHROMIUM_PATH` to an installed Chromium binary or let Playwright download one. Leave loopback ports 3100, 3141 and 3148 free.
+
+The command installs dependencies, starts disposable PostgreSQL 17 databases, runs `make check`, tests the release packages, exercises the API and dashboard, and verifies HTTPS backup and restore. It cleans up the test services on exit. The packaging step uses committed `HEAD`, so commit changes before checking the release archives.
+
+### Run individual checks
+
 Use an isolated test database with a role allowed to create temporary test databases for the tenant suite. The PostgreSQL unit and integration suite creates and removes its own schemas. The restart and HTTP suites write test runs into the configured database.
 
 ```sh
@@ -133,4 +139,4 @@ npm run e2e && npm run browser
 kill "$pid"
 ```
 
-Set `CHROMIUM_PATH` to use a local Chromium binary. The same checks are configured in [CI](.github/workflows/ci.yml). See [operations](OPERATIONS.md) for configuration, API routes, monitoring and rollout guidance.
+See [operations](OPERATIONS.md) for configuration, API routes, monitoring and rollout guidance.
