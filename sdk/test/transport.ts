@@ -48,3 +48,58 @@ test("keyed submissions respect backpressure and freeze payloads across bounded 
   await assert.rejects(relay.start("order", { key: "other" }), { status: 429 });
   assert.equal(bodies.length, 7);
 });
+
+test("invalid dates, retry limits and lossy JSON are rejected before submission", async (t) => {
+  const sent: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: unknown, opts: RequestInit) => {
+      sent.push(String(opts.body));
+      return Response.json({ id: "abc" });
+    },
+  );
+  const client = new Relay();
+  await assert.rejects(
+    client.start("later", { runAt: new Date(NaN) }),
+    /runAt/,
+  );
+  for (const key of ["", "x".repeat(201), "\ud800", "k\0"]) {
+    await assert.rejects(client.start("later", { key }), /key/);
+  }
+  for (const maxAttempts of [0, 101, 1.5, NaN]) {
+    await assert.rejects(client.start("later", { maxAttempts }), /maxAttempts/);
+    await assert.rejects(
+      client.schedule("later", "* * * * *", { maxAttempts }),
+      /maxAttempts/,
+    );
+  }
+  for (const input of [
+    { amount: Infinity },
+    { id: undefined },
+    [NaN],
+    new Map(),
+    new Date(),
+    { id: "\0" },
+    { ["\0"]: "a" },
+    "\ud800",
+    "x".repeat(256 * 1024),
+    1n,
+  ]) {
+    await assert.rejects(client.start("later", { input }), /JSON/);
+    await assert.rejects(
+      client.schedule("later", "* * * * *", { input }),
+      /JSON/,
+    );
+  }
+  assert.equal(sent.length, 0);
+  const runAt = new Date("2030-11-02T01:30:00Z");
+  const input = { amount: 0, value: [false, "🚀", null] };
+  await client.start("later", { runAt, input, maxAttempts: 1 });
+  assert.deepEqual(JSON.parse(sent[0]!), {
+    workflow: "later",
+    runAt: runAt.toISOString(),
+    input,
+    maxAttempts: 1,
+  });
+});

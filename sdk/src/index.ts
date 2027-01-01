@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { badText, jsonValue } from "./json.js";
 import { retryDelay } from "./transport.js";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -22,9 +23,24 @@ import {
   type Job,
   type WorkerOptions,
   RelayError,
+  NonRetryableError,
   identifier,
 } from "./types.js";
 import { execute, LeaseConflict } from "./execution.js";
+function submission(
+  workflow: string,
+  { input, maxAttempts }: Pick<Options<unknown>, "input" | "maxAttempts">,
+) {
+  if (!identifier.test(workflow))
+    throw new NonRetryableError("Invalid workflow name");
+  if (
+    maxAttempts !== undefined &&
+    (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100)
+  )
+    throw new NonRetryableError("maxAttempts must be an integer from 1 to 100");
+  return { workflow, maxAttempts, input: jsonValue(input, "Workflow inputs") };
+}
+
 export class Relay {
   private readonly handlers = new Map<string, Handler>();
   private readonly url: string;
@@ -113,10 +129,35 @@ export class Relay {
     this.define(name, fn);
     return this.start(name, options);
   }
-  start<I = unknown>(workflow: string, options: Options<I> = {}) {
-    const payload = { workflow, ...options };
+  async start<I = unknown>(workflow: string, options: Options<I> = {}) {
+    const { runAt, key } = options;
+    if (
+      runAt !== undefined &&
+      (!(runAt instanceof Date) ||
+        !Number.isFinite(runAt.getTime()) ||
+        runAt.getUTCFullYear() < 1 ||
+        runAt.getUTCFullYear() > 9999)
+    )
+      throw new NonRetryableError(
+        "runAt must be a valid Date from year 1 to 9999",
+      );
+    if (
+      key !== undefined &&
+      (typeof key !== "string" ||
+        !key ||
+        badText(key) ||
+        Buffer.byteLength(key) > 200)
+    )
+      throw new NonRetryableError(
+        "key must be a nonempty string up to 200 bytes",
+      );
+    const payload = {
+      ...submission(workflow, options),
+      runAt: runAt?.toISOString(),
+      key,
+    };
     return this.request<{ id: string }>("runs", payload, 10000, {
-      retry: typeof payload.key === "string" && payload.key.length > 0,
+      retry: key !== undefined,
     });
   }
   get(id: string) {
@@ -131,15 +172,14 @@ export class Relay {
       {},
     );
   }
-  schedule<I = unknown>(
+  async schedule<I = unknown>(
     workflow: string,
     expression: string,
     options: Pick<Options<I>, "maxAttempts" | "input"> = {},
   ) {
     return this.request<{ id: string; nextAt: string }>("schedules", {
-      workflow,
+      ...submission(workflow, options),
       expression,
-      ...options,
     });
   }
 

@@ -36,7 +36,7 @@ This combined example needs the operator token. In production, register with `de
 - Preserve step order, names, sleep durations and branching behavior for existing runs. Register a versioned workflow name for incompatible changes. Relay rejects a changed recorded step or a shortened history.
 - An awaited sleep accepts integer milliseconds or a positive value with `ms`, `s`, `m`, `h` or `d` units. The maximum is 365 days. Sleep suspends execution internally. Keep cleanup code free of business effects and allow step failures to propagate.
 - Step callbacks receive `{runId, attempt, signal, idempotencyKey}`. The key is the run UUID and zero-based step position, separated by a colon. Use it to deduplicate side effects. Pass the abort signal to I/O and avoid blocking the event loop so the SDK can renew leases.
-- Use JSON primitives, arrays and plain objects for outputs. A void result is stored as null. Throw `NonRetryableError` for permanent failures. Retry ordinary errors inside a step only if the operation is safe to repeat.
+- Use JSON primitives, arrays and plain objects for both inputs and outputs. Keep each value within 256 KiB. Convert dates to strings inside payloads. Invalid dates for `runAt`, nonfinite numbers, nested undefined values and empty submission keys are rejected locally. A void result is stored as null. Throw `NonRetryableError` for permanent failures. Retry ordinary errors inside a step only if the operation is safe to repeat.
 - Worker tokens permit claiming and executing workflows. Operator tokens also permit submissions and console access. `RelayError.status` exposes HTTP failures.
 
 ## Cancellation and external effects

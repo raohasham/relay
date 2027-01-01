@@ -9,36 +9,7 @@ import {
   identifier,
   durationMs,
 } from "./types.js";
-function jsonValue(value: unknown): unknown {
-  if (value === undefined) return null;
-  try {
-    const data = JSON.stringify(value, function (key, v) {
-      const original = this[key];
-      if (
-        original &&
-        typeof original === "object" &&
-        !Array.isArray(original) &&
-        Object.getPrototypeOf(original) !== Object.prototype &&
-        Object.getPrototypeOf(original) !== null
-      )
-        throw new Error();
-      if (typeof v === "string" && v.includes("\0")) throw new Error();
-      if (
-        (typeof v === "number" && !Number.isFinite(v)) ||
-        ["undefined", "symbol", "function"].includes(typeof v)
-      )
-        throw new Error();
-      return v;
-    });
-    if (Buffer.byteLength(data) > 262144) throw new Error();
-
-    return JSON.parse(data);
-  } catch {
-    throw new NonRetryableError(
-      "Step and workflow outputs must be JSON up to 256 KiB",
-    );
-  }
-}
+import { jsonValue } from "./json.js";
 
 // Only a conflict on the current run's control requests indicates lease
 // loss. User steps can also receive 409s, for example when starting a child.
