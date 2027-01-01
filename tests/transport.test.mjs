@@ -80,7 +80,6 @@ for (const op of ["checkpoint", "begin", "sleep", "complete"]) {
           !["completed", "dead"].includes(run.status) &&
           !t.signal.aborted
         );
-        assert.equal(pending.size, 0);
         assert.equal(run.status, "completed", run.error);
         assert.equal(run.output, 1);
         assert.equal(run.attempt, 1);
@@ -93,7 +92,16 @@ for (const op of ["checkpoint", "begin", "sleep", "complete"]) {
         await running;
       }
       assert.deepEqual(errors, []);
-      assert.equal(attempts.length, 2);
+      assert.equal(pending.size, 0);
+      const statuses = attempts.map(({ status }) => status);
+      if (op === "begin" || op === "checkpoint") {
+        // The lease stays live. The same write must be acknowledged twice.
+        assert.deepEqual(statuses, [204, 204]);
+      } else {
+        // Sleep and complete release the lease. The monitor can cancel the
+        // retry first, or the API can reject it under the old lease.
+        assert.deepEqual(statuses, statuses.length === 1 ? [204] : [204, 409]);
+      }
     },
   );
 }
